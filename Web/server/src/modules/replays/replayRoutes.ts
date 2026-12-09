@@ -12,6 +12,7 @@ import {
   type MatchListItemDTO,
 } from "@tzp/shared-types";
 import { isDbConnected } from "../../config/db.js";
+import { env } from "../../config/env.js";
 import { CoachNoteModel } from "../../models/CoachNote.js";
 import { MatchModel, type IMatch } from "../../models/Match.js";
 import { ReplayAnalysisModel, type IReplayAnalysis } from "../../models/ReplayAnalysis.js";
@@ -648,6 +649,96 @@ replayRouter.get("/share/:shareId", optionalAuth, async (req, res) => {
     .lean();
 
   res.json(serializeDetail(userMatch, match, analysis, rawNotes.map(serializeNote)));
+});
+
+function escapeHtml(text: string): string {
+  return text
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&#39;");
+}
+
+/** 7b. Dynamic OpenGraph HTML Preview for Discord / Reddit / Twitter embeds (`/api/v1/share/:shareId/og`) */
+replayRouter.get("/share/:shareId/og", async (req, res) => {
+  const shareId = String(req.params.shareId || "");
+  const clientShareUrl = `${env.CLIENT_ORIGIN.replace(/\/$/, "")}/r/${encodeURIComponent(shareId)}`;
+  let title = "TZP.GG — StarCraft II AI Coach Replay Report";
+  let description = "Deterministic .SC2Replay analysis, Macro/Micro rank breakdown & 2D Minimap critique.";
+  let imageUrl = "";
+
+  if (shareId === "demo-tvt-fear-and-faith") {
+    const demo = getDemoMatchDetail("vi");
+    const est = demo.analysis?.deterministicSummary?.estimated_performance_rank;
+    const verdict = demo.analysis?.aiReport?.headline_verdict || description;
+    title = `TZP.GG · ${demo.match.metadata.matchup} on ${demo.match.metadata.mapName} — ${est?.overall_rank?.display_label || "Diamond 3"}`;
+    description = `Overall ${est?.overall_rank?.display_label || "—"} | Macro ${est?.macro_rank?.display_label || "—"} | Micro ${est?.micro_rank?.display_label || "—"} — ${verdict}`;
+  } else if (isDbConnected()) {
+    const userMatch = await UserMatchModel.findOne({ "share.shareId": shareId }).lean();
+    if (userMatch && userMatch.share.visibility !== "private") {
+      const match = await MatchModel.findById(userMatch.matchId).lean();
+      const analysis =
+        (await ReplayAnalysisModel.findOne({
+          matchId: userMatch.matchId,
+          perspectivePlayerSlot: userMatch.perspectivePlayerSlot,
+          locale: userMatch.preferredLocale,
+        }).lean()) ??
+        (await ReplayAnalysisModel.findOne({
+          matchId: userMatch.matchId,
+          perspectivePlayerSlot: userMatch.perspectivePlayerSlot,
+        }).lean());
+
+      if (match) {
+        const est = analysis?.deterministicSummary?.estimated_performance_rank;
+        const overallLbl = est?.overall_rank?.display_label ?? est?.display_label ?? "Analyzed";
+        const macroLbl = est?.macro_rank?.display_label ?? "—";
+        const microLbl = est?.micro_rank?.display_label ?? "—";
+        const verdict =
+          analysis?.aiReport?.headline_verdict ??
+          "Deterministic StarCraft II replay analysis on TZP.GG.";
+
+        title = `TZP.GG · ${match.metadata.matchup} on ${match.metadata.mapName} (${overallLbl})`;
+        description = `Overall: ${overallLbl} · Macro: ${macroLbl} · Micro: ${microLbl} — ${verdict}`.slice(
+          0,
+          240,
+        );
+        const firstMinimap = analysis?.minimapAssets?.[0];
+        if (firstMinimap?.imageUrl) {
+          imageUrl = firstMinimap.imageUrl.startsWith("http")
+            ? firstMinimap.imageUrl
+            : `${env.PUBLIC_API_URL.replace(/\/$/, "")}${firstMinimap.imageUrl}`;
+        }
+      }
+    }
+  }
+
+  const html = `<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <title>${escapeHtml(title)}</title>
+  <meta name="description" content="${escapeHtml(description)}" />
+  <meta property="og:type" content="website" />
+  <meta property="og:site_name" content="TZP.GG" />
+  <meta property="og:title" content="${escapeHtml(title)}" />
+  <meta property="og:description" content="${escapeHtml(description)}" />
+  <meta property="og:url" content="${escapeHtml(clientShareUrl)}" />
+  ${imageUrl ? `<meta property="og:image" content="${escapeHtml(imageUrl)}" />` : ""}
+  <meta name="twitter:card" content="${imageUrl ? "summary_large_image" : "summary"}" />
+  <meta name="twitter:title" content="${escapeHtml(title)}" />
+  <meta name="twitter:description" content="${escapeHtml(description)}" />
+  <meta name="theme-color" content="#0ea5e9" />
+  <meta http-equiv="refresh" content="0;url=${escapeHtml(clientShareUrl)}" />
+</head>
+<body style="background:#090d16;color:#f8fafc;font-family:system-ui,sans-serif;padding:2rem;">
+  <p>Redirecting to <a style="color:#38bdf8" href="${escapeHtml(clientShareUrl)}">${escapeHtml(title)}</a>...</p>
+</body>
+</html>`;
+
+  res.setHeader("Content-Type", "text/html; charset=utf-8");
+  res.setHeader("Cache-Control", "public, max-age=300");
+  res.send(html);
 });
 
 /** 8. Download Original `.SC2Replay` via Presigned URL (respecting Share ACL) */

@@ -157,6 +157,8 @@ export const EstimatedPerformanceRankSchema = z.object({
   overall_rank: RankEstimateSchema.optional(),
   macro_rank: RankEstimateSchema.optional(),
   micro_rank: RankEstimateSchema.optional(),
+  one_sided_match: z.boolean().optional(),
+  one_sided_reason: z.string().nullable().optional(),
 });
 export type EstimatedPerformanceRankDTO = z.infer<typeof EstimatedPerformanceRankSchema>;
 

@@ -131,6 +131,8 @@ class EstimatedPerformanceRank(BaseModel):
     overall_rank: RankEstimate
     macro_rank: RankEstimate
     micro_rank: RankEstimate
+    one_sided_match: bool = False
+    one_sided_reason: str | None = None
 
 
 class DeterministicSummary(BaseModel):

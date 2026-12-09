@@ -697,6 +697,23 @@ export function MatchDetailView({
                       </span>
                     </div>
 
+                    {est.one_sided_match && (
+                      <div className="mb-3 flex items-start gap-2 rounded-xl border border-amber-500/35 bg-amber-950/30 px-3.5 py-2.5 text-xs text-amber-100">
+                        <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-400" />
+                        <div>
+                          <span className="font-bold text-amber-300">
+                            {isVi
+                              ? "Chế độ Tự luyện Khách quan (Trận chênh lệch trình độ): "
+                              : "Objective Self-Training Guard (One-Sided Match): "}
+                          </span>
+                          {est.one_sided_reason ||
+                            (isVi
+                              ? "Đã hãm nhẹ trần điểm Micro để tránh ảo giác trình độ; hãy ưu tiên soi các lỗi Macro nền tảng bên dưới."
+                              : "Micro ceiling was moderated to avoid rank inflation; focus on foundational Macro habits below.")}
+                        </div>
+                      </div>
+                    )}
+
                     <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
                       {rankCards.map((card) => {
                         const theme = getRankTheme(card.rank.display_label);

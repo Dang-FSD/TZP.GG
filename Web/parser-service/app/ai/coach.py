@@ -76,7 +76,11 @@ def build_system_instruction(locale: Literal["vi", "en"] = "vi") -> str:
         "(cyan dots = player lost units, coral/red dots = opponent lost units, yellow ring = clash center), "
         "populate `positioning_critique` with ONE item per attached engagement (`E1`, `E2`) evaluating "
         "army spread, clumping vs concave, flank angle, and a concrete positioning tip in the requested language.\n"
-        f"9. {lang_directive}"
+        "9. ONE-SIDED MATCH OBJECTIVITY: If `estimated_performance_rank.one_sided_match` is `true`, "
+        "still celebrate the player's clean execution FIRST, but stay grounded and explicitly remind them "
+        "not to overlook foundational Macro habits (Supply Block %, worker cadence, floating minerals) that "
+        "stronger evenly-matched opponents would punish.\n"
+        f"10. {lang_directive}"
     )
 
 
@@ -86,6 +90,13 @@ def build_user_prompt(summary: DeterministicSummary) -> str:
     lo_bound = max(0, est.overall_score - 5)
     hi_bound = min(100, est.overall_score + 5)
     compact_json = summary.model_dump_json(indent=None)
+    one_sided_block = ""
+    if est.one_sided_match:
+        one_sided_block = (
+            f"ONE_SIDED_MATCH=true ({est.one_sided_reason or 'significant skill/APM gap'}): "
+            "Acknowledge the win constructively, then stay objective and focus coaching on foundational Macro habits "
+            "(supply blocks, worker pace, unspent minerals) rather than over-praising easy combat trades.\n"
+        )
     return (
         "Analyze the following StarCraft II match deterministic summary and produce the "
         "structured constructive coaching report strictly matching the required JSON schema.\n"
@@ -93,6 +104,7 @@ def build_user_prompt(summary: DeterministicSummary) -> str:
         f"micro_score={est.micro_score} ({est.micro_rank.display_label}), "
         f"overall_score={est.overall_score} ({est.overall_rank.display_label}). "
         f"Your `overall_score` MUST be between {lo_bound} and {hi_bound} (±5 of deterministic overall_score).\n"
+        f"{one_sided_block}"
         "PRIMARY DRILL RULE: Ensure the numeric threshold mentioned in `primary_drill.next_games_goal` "
         "matches `primary_drill.target_value` exactly.\n\n"
         f"MATCH_SUMMARY_JSON:\n{compact_json}"

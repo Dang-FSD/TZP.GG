@@ -121,6 +121,11 @@ app.use("/api/v1/coaching", coachingRouter);
 app.use("/api/v1", replayRouter);
 app.use("/api/v1/scouting", scoutingRouter);
 
+/** Bot/Crawler OpenGraph entry (`/r/:shareId`) forwarding directly to dynamic OG metadata */
+app.get("/r/:shareId", (req, res) => {
+  res.redirect(302, `/api/v1/share/${encodeURIComponent(req.params.shareId)}/og`);
+});
+
 app.use(
   (
     err: unknown,

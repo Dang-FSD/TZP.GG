@@ -154,6 +154,7 @@ def build_deterministic_summary(
         archetype_category=layer1.archetype_category,
         engagements=layer3.major_engagements,
         locale=locale,
+        opponent=opponent,
     )
     positives = extract_positive_highlights(
         player=player,

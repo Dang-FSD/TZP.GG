@@ -273,12 +273,66 @@ def _make_rank_estimate(
     )
 
 
+def detect_one_sided_match(
+    player: PlayerTelemetry,
+    opponent: PlayerTelemetry | None,
+    engagements: list[MajorEngagement],
+) -> tuple[bool, str | None, str | None]:
+    """Detect clearly lopsided matches to prevent micro-score inflation in self-training.
+
+    Triggers when opponent APM < 55 (when recorded > 0), OR when
+    player APM >= 2.2 * opponent APM combined with trade_ratio >= 2.5.
+    """
+    if opponent is None or opponent.apm <= 0:
+        return False, None, None
+
+    opp_apm = round(opponent.apm)
+    player_apm = round(player.apm)
+    max_trade = max((e.trade_ratio for e in engagements), default=0.0)
+
+    low_opp_apm = opponent.apm < 55.0
+    massive_gap = (
+        player.apm >= 2.2 * opponent.apm
+        and max_trade >= 2.5
+    )
+
+    if low_opp_apm and massive_gap:
+        vi = (
+            f"Trận chênh lệch rõ rệt (đối thủ {opp_apm} APM so với {player_apm} APM, "
+            f"trade đỉnh {round(max_trade, 2)}x)"
+        )
+        en = (
+            f"One-sided match detected (opponent {opp_apm} APM vs {player_apm} APM, "
+            f"peak trade {round(max_trade, 2)}x)"
+        )
+        return True, vi, en
+
+    if low_opp_apm:
+        vi = f"Trận chênh lệch tốc độ thao tác (đối thủ chỉ {opp_apm} APM)"
+        en = f"One-sided pace gap (opponent only {opp_apm} APM)"
+        return True, vi, en
+
+    if massive_gap:
+        vi = (
+            f"Trận áp đảo lớn ({player_apm} vs {opp_apm} APM, "
+            f"trade {round(max_trade, 2)}x)"
+        )
+        en = (
+            f"One-sided stomp ({player_apm} vs {opp_apm} APM, "
+            f"trade {round(max_trade, 2)}x)"
+        )
+        return True, vi, en
+
+    return False, None, None
+
+
 def estimate_performance_rank(
     player: PlayerTelemetry,
     duration_sec: int,
     archetype_category: ArchetypeCategory,
     engagements: list[MajorEngagement],
     locale: Literal["vi", "en"] = "vi",
+    opponent: PlayerTelemetry | None = None,
 ) -> EstimatedPerformanceRank:
     """Deterministically estimate independent Macro & Micro (0-100) and Overall = Avg(Macro, Micro).
 
@@ -543,6 +597,29 @@ def estimate_performance_rank(
                 f"Army control estimated at {micro_label} (short match without major engagements or APM data)."
             )
 
+    one_sided_match, one_sided_vi, one_sided_en = detect_one_sided_match(
+        player=player,
+        opponent=opponent,
+        engagements=engagements,
+    )
+
+    # Moderate micro ceiling in clearly one-sided matches so stomping a passive opponent
+    # never inflates Micro to Master/Grandmaster (88-100).
+    if one_sided_match and micro_score > 78:
+        micro_score = min(83, 78 + round((micro_score - 78) * 0.25))
+        micro_label = score_to_rank_label(micro_score)[2]
+        micro_reason_vi = (
+            f"Điều quân đạt {micro_label}: {', '.join(micro_parts_vi) if micro_parts_vi else 'áp đảo giao tranh'} "
+            f"— đã hãm trần điểm vì {one_sided_vi.lower() if one_sided_vi else 'trận chênh lệch trình độ'}."
+        )
+        micro_reason_en = (
+            f"Army control rated {micro_label}: {', '.join(micro_parts_en) if micro_parts_en else 'dominant trades'} "
+            f"— ceiling moderated ({one_sided_en.lower() if one_sided_en else 'one-sided skill gap'})."
+        )
+    elif one_sided_match:
+        micro_reason_vi = f"{micro_reason_vi.rstrip('.')} ({one_sided_vi})."
+        micro_reason_en = f"{micro_reason_en.rstrip('.')} ({one_sided_en})."
+
     micro_rank = _make_rank_estimate(micro_score, micro_reason_vi, micro_reason_en, locale)
 
     # =========================================================================
@@ -590,4 +667,8 @@ def estimate_performance_rank(
         overall_rank=overall_rank,
         macro_rank=macro_rank,
         micro_rank=micro_rank,
+        one_sided_match=one_sided_match,
+        one_sided_reason=(one_sided_vi if locale == "vi" else one_sided_en)
+        if one_sided_match
+        else None,
     )
