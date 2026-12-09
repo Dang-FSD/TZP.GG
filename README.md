@@ -20,7 +20,7 @@
 ## Mục lục
 
 1. [Tổng quan Sản phẩm & Giá trị Kinh doanh (Business Overview)](#1-tổng-quan-sản-phẩm--giá-trị-kinh-doanh-business-overview)
-2. [Hệ sinh thái Tính năng (GĐ1 → GĐ4)](#2-hệ-sinh-thái-tính-năng-gđ1--gđ4)
+2. [Hệ sinh thái Tính năng (GĐ1 → GĐ5)](#2-hệ-sinh-thái-tính-năng-gđ1--gđ5)
 3. [Kiến trúc Hệ thống (System Architecture)](#3-kiến-trúc-hệ-thống-system-architecture)
 4. [Cấu trúc Monorepo 5 Module](#4-cấu-trúc-monorepo-5-module)
 5. [Các Quyết định Kỹ thuật & Bất biến Cốt lõi (Engineering Invariants)](#5-các-quyết-định-kỹ-thuật--bất-biến-cốt-lõi-engineering-invariants)
@@ -69,7 +69,7 @@ Kiến trúc của TZP.GG được thiết kế **tối ưu chi phí vận hành
 
 ---
 
-## 2. Hệ sinh thái Tính năng (GĐ1 → GĐ4)
+## 2. Hệ sinh thái Tính năng (GĐ1 → GĐ5)
 
 | Giai đoạn | Tính năng đã triển khai & kiểm chứng |
 |---|---|
@@ -77,6 +77,7 @@ Kiến trúc của TZP.GG được thiết kế **tối ưu chi phí vận hành
 | **GĐ2 — AI Coach, 3-Way Rank & Interactive Review** | • Tách 3 bậc Rank định lượng **Overall = Avg(Macro, Micro)** (0–100) kèm bộ huy hiệu vector Esports 7 hạng (`Bronze` → `Grandmaster`).<br>• Gemini Structured Output song ngữ **`VI / EN`** theo phong cách khích lệ (`Key Strengths` → `Root Cause Chain` → `Primary Drill`), Post-Validator khóa lệch điểm Verdict `±5` & đồng bộ ngưỡng Drill.<br>• Biểu đồ ECharts liên kết đồng bộ trục thời gian, link chia sẻ độc lập `/r/:shareId` (ACL `public` / `unlisted` / `private`), nút **Phân tích lại (Re-analyze)** và báo cáo `/demo` không cần đăng nhập. |
 | **GĐ3 & Bonus — Battle.net Đa Server, 3 Chủng tộc & Desktop App** | • Đăng nhập **Battle.net OAuth2** chính thức (kèm Quick Guest fallback cho dev), tự động quét 3 cụm máy chủ **`US` / `EU` / `KR`** qua Blizzard API.<br>• Tách riêng **MMR, League, Ma trận kèo đấu & Chỉ số Macro đặc thù** cho 3 tộc **`Terran` / `Zerg` / `Protoss`**.<br>• Auto-Claim toàn bộ replay cũ (chuẩn hóa bỏ `[CLAN]` & `#BattleTag`), gộp tài khoản Guest + thiết bị Agent, kéo 25+ trận Ladder gần nhất từ Blizzard Legacy Matches API.<br>• **Live Hub & Smurf Scouting (`/live`, `/scouting`, `/devices`):** Ghép nối mã 6 ký tự cấp Scoped Agent Token (lưu `SHA-256`), soi MMR/Smurf Score ngay màn hình Loading.<br>• **TZP.GG Desktop App (`App/desktop` — Electron + TS)** & **Lightweight Go Agent (`App/agent` — Go + Systray + DPAPI):** Tự theo dõi thư mục Replay (kể cả OneDrive), quét đồng bộ hàng loạt, và **mở trực tiếp `.SC2Replay` trong StarCraft II**. |
 | **GĐ4 — AI Vision 2D Minimap & Real-Time Coaching** | • **2D Minimap Engagement Renderer (Pillow 512×512 PNG):** Vẽ tọa độ quân mất (xanh lam vs đỏ cam), vòng tâm giao tranh và `Trade Ratio` cho `E1` / `E2`.<br>• **Gemini Multimodal Positioning Critique:** Gửi trực tiếp ảnh PNG 2D vào Gemini để nhận xét đội hình, góc giao tranh và mẹo tách quân.<br>• **Ghi chú cộng tác Real-Time (`Socket.io`):** Đồng bộ tức thì `note:created` & `note:deleted` giữa người chơi và Coach trên cùng phòng trận đấu.<br>• **Không gian Tiến bộ & Coaching 1-1 (`/coaching`):** Tổng hợp **Top 3 lỗi gốc lặp lại nhiều nhất** qua 10–20 trận, biểu đồ tiến bộ Macro vs Micro & SQ, và mã chia sẻ học viên `COACH-XXXXXX`. |
+| **GĐ5 — Landing Page, Học viện SC2 & Chế độ Tự luyện Khách quan** | • **Chống lạm phát điểm (`one_sided_match`):** Tự phát hiện trận chênh lệch trình độ rõ rệt (`opponent APM < 55` hoặc `player_apm >= 2.2 × opp_apm` kèm `trade_ratio >= 2.5`) để hãm trần `micro_score <= 83`, nhắc giữ kỷ luật Macro nền tảng trong prompt Gemini và hiển thị badge khách quan trên Match Detail.<br>• **Modern Esports Landing Page (`/`):** Giao diện Dark Glassmorphism song ngữ `VI`/`EN`, mô phỏng 3 `<Sc2RankBadge />` & chuỗi lỗi gốc, quy trình 3 bước và khối kỹ thuật *Under the Hood* (giữ nguyên trang Upload & Lịch sử tại `/upload`).<br>• **Học viện Nhập môn SC2 & Thư viện B2GM (`/academy`):** 3 tab trực quan (Luật 1v1 & Vòng lặp Macro, 3 chủng tộc T/Z/P + Công trình/Đơn vị quân, Triết lý B2GM kèm **ViBE B2GM 2027** chuẩn Meta mới & **PiG B2GM 2023**).<br>• **Giới thiệu, Credits (`/about`) & OpenGraph Preview:** Câu chuyện tác giả, lời cảm ơn cộng đồng SC2, Footer đồng bộ, Navbar cố định 1 hàng kèm menu `Khám phá ▾`, và endpoint OpenGraph `/api/v1/share/:shareId/og` sẵn sàng cho Discord/Reddit embed. |
 
 ---
 
@@ -158,7 +159,7 @@ TZP.GG/
 │   │   │   ├── vision/              # minimap_renderer.py (Pillow 512x512 2D Engagement PNG)
 │   │   │   ├── ai/                  # coach.py (Gemini Multimodal + Post-Validator)
 │   │   │   └── schemas/             # Pydantic v2 models
-│   │   └── tests/                   # 19 pytest unit & integration tests (incl. 2D Minimap PNG)
+│   │   └── tests/                   # 22 pytest unit & integration tests (incl. 2D Minimap & one_sided_match)
 │   │
 │   ├── server/                      # [Module 3] Node.js 22 / Express / Mongoose / Socket.io
 │   │   ├── src/
@@ -181,11 +182,12 @@ TZP.GG/
 │           ├── app/                 # AuthContext.tsx (JWT + Battle.net + Desktop token sync)
 │           ├── lib/                 # api.ts, socket.ts, desktopBridge.ts, format.ts
 │           ├── components/
-│           │   ├── Navbar.tsx       # Strict single-row Esports navbar + Battle.net login modal
+│           │   ├── Navbar.tsx       # Strict 1-row Esports navbar + "Khám phá" dropdown + Battle.net modal
+│           │   ├── Footer.tsx       # Site-wide footer (Warden-Safe + Open-Source Active Dev notice)
 │           │   ├── rank/            # Sc2RankBadge.tsx (7-tier custom metallic SVG emblems)
 │           │   ├── charts/          # LinkedTelemetryCharts.tsx, ProfileTrendChart.tsx (ResizeObserver)
 │           │   └── coach/           # MatchDetailView.tsx (3-Rank cards, 2D Minimap, real-time notes)
-│           └── pages/               # Home, Profile, Coaching, MatchDetail, LiveHub, Devices, Scouting
+│           └── pages/               # Landing, Home(/upload), Profile, Academy, About, Coaching, MatchDetail, LiveHub, Devices, Scouting
 │
 └── App/                             # [Module 5] Desktop Companion & Background Agent
     ├── desktop/                     # TZP.GG Desktop App (Electron + TypeScript)
@@ -212,6 +214,7 @@ Toàn bộ các ràng buộc bắt buộc được khóa trong [AGENTS.md](file:
    - `macro_score` (0–100) tính từ SQ, Supply Block %, tiến độ Worker theo Archetype (nới ngưỡng cho Timing/All-in/Cheese), khoáng tồn đầu trận.
    - `micro_score` (0–100) tính từ `trade_ratio` giao tranh lớn, tỷ lệ bảo toàn quân chủ lực và APM.
    - `overall_score = round((macro_score + micro_score) / 2)`.
+   - **Chống lạm phát điểm (`one_sided_match`):** Khi đối thủ `APM < 55` hoặc `player_apm >= 2.2 × opp_apm` đi kèm `trade_ratio >= 2.5`, hệ thống hãm trần `micro_score <= 83` và nhắc tập trung vào Macro nền tảng để đảm bảo độ khách quan khi tự luyện.
    - Post-Validator khóa `aiReport.overall_score` lệch không quá `±5` điểm so với điểm định lượng và ép con số mục tiêu trong `next_games_goal` khớp tuyệt đối với `target_value`.
 3. **Tách bạch dữ liệu & An toàn đồng thời (Concurrency Safety):**
    - 3 collection độc lập: `matches` (bất biến theo `replayHash`), `user_matches` (quyền sở hữu, góc nhìn P1/P2 và ACL chia sẻ riêng từng người), `replay_analyses` (unique index `{ matchId, perspectivePlayerSlot, locale }`).
@@ -240,6 +243,7 @@ Toàn bộ các ràng buộc bắt buộc được khóa trong [AGENTS.md](file:
 | **Replays & Vision** | `POST /replays/upload-init` & `POST /replays/:id/process` | Khử trùng SHA-256, cấp Presigned PUT URL (R2/Local HMAC) và đẩy job vào worker. |
 | | `POST /replays/:id/reanalyze` | Phân tích lại trận cũ theo schema `v2.0` + sinh ảnh 2D Minimap mới nhất. |
 | | `GET /replays`, `GET /replays/:id`, `GET /share/:shareId` | Danh sách lịch sử, chi tiết mổ băng, xem link chia sẻ công khai/unlisted. |
+| | `GET /share/:shareId/og` *(và `/r/:shareId`)* | Sinh HTML OpenGraph động (`og:title`, `og:description`, `og:image` 2D Minimap) cho Discord/Reddit embed. |
 | | `GET /replays/:matchId/minimap/:engagementId` | Trả trực tiếp ảnh chiến thuật 2D PNG (`E1`, `E2`) từ Storage Adapter. |
 | | `POST /replays/:id/coach-locale` | Chuyển ngôn ngữ báo cáo AI (`vi` ↔ `en`) không cần parse lại `.SC2Replay`. |
 | | `POST /replays/:id/notes` & `DELETE /notes/:noteId` | Thêm/xóa ghi chú theo mốc giây (phát real-time qua Socket.io). |
@@ -330,7 +334,7 @@ cd C:\Vscode\TZP.GG\App\agent
 Mọi thay đổi đều phải vượt qua đầy đủ bộ kiểm chứng sau (theo [AGENTS.md](file:///c:/Vscode/TZP.GG/AGENTS.md)):
 
 ```powershell
-# 1. Python Parser, Analytics & 2D Minimap Vision (19 tests + ruff lint)
+# 1. Python Parser, Analytics & 2D Minimap Vision (22 tests + ruff lint)
 cd C:\Vscode\TZP.GG\Web\parser-service
 uv run python -m ruff check app tests scripts
 uv run python -m pytest -v
@@ -351,7 +355,7 @@ npm run build
 cd C:\Vscode\TZP.GG\App\agent
 go test -v ./...
 
-# 5. Live MongoDB & API Audit (khi server đang chạy)
+# 5. Live MongoDB & API Audit (khi server đang chạy — tổng 34 automated tests toàn repo)
 cd C:\Vscode\TZP.GG\Web\server
 ..\node_modules\.bin\tsx.cmd scripts\audit_profile.ts
 ```
@@ -377,9 +381,12 @@ cd C:\Vscode\TZP.GG\Web\server
 - [x] **GĐ2:** 3-Way Rank Breakdown (`Overall = Avg(Macro, Micro)`), 7-tier Esports SVG Badges, Gemini Bilingual AI Coach + Post-Validator, ECharts Telemetry & Share Links.
 - [x] **GĐ3 & Bonus:** Battle.net OAuth2 Multi-Region (`US`/`EU`/`KR`), Per-Race (`T`/`Z`/`P`) MMR & Macro Metrics, Auto-Claim, Live Scouting / Smurf Detection, **TZP.GG Desktop App (Electron)** & **Go Systray Agent**.
 - [x] **GĐ4:** Pillow 2D Minimap Tactical Renderer, Gemini Multimodal Positioning Critique, Real-Time Collaborative Notes (`Socket.io`), & 1-1 Coaching Space (`/coaching`).
-- [ ] **GĐ5 (Planned):** Đóng gói trình cài đặt `.exe` (`electron-builder`) có auto-update, xuất báo cáo PDF cho Coach 1-1, hỗ trợ phân tích kèo 2v2 / Team Games, và triển khai Production (Vercel / Render / Cloudflare R2).
+- [x] **GĐ5:** Chống lạm phát điểm `one_sided_match`, Modern Esports Landing Page (`/`), Học viện Nhập môn SC2 & Thư viện B2GM (`/academy`), Giới thiệu & Credits (`/about`), Navbar 1 hàng kèm menu `Khám phá ▾`, và OpenGraph Share Preview (`/api/v1/share/:shareId/og`).
+- [ ] **GĐ6 (Planned):** Đóng gói trình cài đặt `.exe` (`electron-builder`) có auto-update, xuất báo cáo PDF cho Coach 1-1, hỗ trợ phân tích kèo 2v2 / Team Games, và triển khai Production (Vercel / Render / Cloudflare R2).
 
 ---
+
+> **Lưu ý trạng thái dự án (Project Status):** **TZP.GG** là một **dự án mã nguồn mở (Open-Source Community Project)** và hiện vẫn **đang trong giai đoạn phát triển tích cực (Active Development / Beta)**. Một số tính năng, công thức chấm điểm và giao diện có thể tiếp tục được tinh chỉnh, nâng cấp dựa trên dữ liệu thực tế và góp ý từ cộng đồng StarCraft II. Mọi đóng góp (Issue / Pull Request / Feedback) đều luôn được hoan nghênh!
 
 <div align="center">
 

@@ -51,7 +51,12 @@ export function Footer() {
         </div>
 
         <div className="mt-6 flex flex-wrap items-center justify-between gap-2 border-t border-slate-800/70 pt-4 text-[11px] text-slate-500">
-          <span>© {new Date().getFullYear()} TZP.GG · StarCraft II AI Coach & Analytics</span>
+          <span>
+            © {new Date().getFullYear()} TZP.GG ·{" "}
+            {isVi
+              ? "Dự án mã nguồn mở — Đang trong giai đoạn phát triển tích cực (Active Development)"
+              : "Open-Source Project — Currently under Active Development (Beta)"}
+          </span>
           <span>
             {isVi
               ? "Tuân thủ tuyệt đối Warden-Safe · Không đọc bộ nhớ game · Không overlay trong trận"
