@@ -1,0 +1,24 @@
+# TZP.GG Local Dev Stack (Phase 2 Solo MVP — No Redis / BullMQ)
+services:
+  mongodb:
+    image: mongo:7
+    container_name: tzp-mongodb
+    restart: unless-stopped
+    ports:
+      - "27017:27017"
+    volumes:
+      - tzp_mongo_data:/data/db
+
+  parser-service:
+    build:
+      context: ./parser-service
+      dockerfile: Dockerfile
+    container_name: tzp-parser-service
+    restart: unless-stopped
+    ports:
+      - "8001:8001"
+    env_file:
+      - ./parser-service/.env
+
+volumes:
+  tzp_mongo_data:

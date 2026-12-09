@@ -1,0 +1,61 @@
+"""Pydantic v2 schemas for telemetry, 3-layer summaries, and AI coach reports."""
+
+from app.schemas.ai_report import (
+    AICoachReport,
+    ArchetypeEvaluation,
+    KeyStrength,
+    KeyTimestampNote,
+    PillarScores,
+    PrimaryDrill,
+    RootCauseLink,
+)
+from app.schemas.summary import (
+    ArchetypeDetectionResult,
+    BenchmarkComparison,
+    BuildOrderItem,
+    DeterministicSummary,
+    EstimatedPerformanceRank,
+    MajorEngagement,
+    MatchContext,
+    MetricDelta,
+    PlayerSummaryInfo,
+    PositiveHighlight,
+    RootFault,
+    SnowballAnalysis,
+)
+from app.schemas.telemetry import (
+    BuildEvent,
+    ParsedReplayData,
+    PlayerTelemetry,
+    SupplyBlockInterval,
+    TelemetryPoint,
+    UnitDeathRecord,
+)
+
+__all__ = [
+    "AICoachReport",
+    "ArchetypeDetectionResult",
+    "ArchetypeEvaluation",
+    "BenchmarkComparison",
+    "BuildEvent",
+    "BuildOrderItem",
+    "DeterministicSummary",
+    "EstimatedPerformanceRank",
+    "KeyStrength",
+    "KeyTimestampNote",
+    "MajorEngagement",
+    "MatchContext",
+    "MetricDelta",
+    "ParsedReplayData",
+    "PillarScores",
+    "PlayerSummaryInfo",
+    "PlayerTelemetry",
+    "PositiveHighlight",
+    "PrimaryDrill",
+    "RootCauseLink",
+    "RootFault",
+    "SnowballAnalysis",
+    "SupplyBlockInterval",
+    "TelemetryPoint",
+    "UnitDeathRecord",
+]

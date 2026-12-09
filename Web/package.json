@@ -1,0 +1,20 @@
+{
+  "name": "tzp-gg-web",
+  "version": "0.2.0",
+  "private": true,
+  "workspaces": [
+    "packages/shared-types",
+    "server",
+    "client"
+  ],
+  "scripts": {
+    "build:shared": "npm --workspace=@tzp/shared-types run build",
+    "build:server": "npm --workspace=@tzp/server run build",
+    "build:client": "npm --workspace=@tzp/client run build",
+    "build": "npm run build:shared && npm run build:server && npm run build:client",
+    "test:server": "npm --workspace=@tzp/server test",
+    "typecheck": "npm --workspace=@tzp/shared-types run typecheck && npm --workspace=@tzp/server run typecheck && npm --workspace=@tzp/client run typecheck",
+    "dev:server": "npm --workspace=@tzp/server run dev",
+    "dev:client": "npm --workspace=@tzp/client run dev"
+  }
+}

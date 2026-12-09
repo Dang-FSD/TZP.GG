@@ -1,0 +1,44 @@
+{
+  "rank_ladder": [
+    "Bronze",
+    "Silver",
+    "Gold",
+    "Platinum",
+    "Diamond",
+    "Master",
+    "Grandmaster"
+  ],
+  "macro_defaults": {
+    "Terran": {
+      "Silver":      { "workers_at_5m": 30, "workers_at_7m": 42, "supply_block_before_6m_sec": 40, "total_supply_block_sec": 75, "spending_quotient": 52, "avg_unspent_minerals_early": 700, "macro_mechanic_efficiency_pct": 45 },
+      "Gold":        { "workers_at_5m": 35, "workers_at_7m": 48, "supply_block_before_6m_sec": 30, "total_supply_block_sec": 60, "spending_quotient": 60, "avg_unspent_minerals_early": 550, "macro_mechanic_efficiency_pct": 55 },
+      "Platinum":    { "workers_at_5m": 40, "workers_at_7m": 55, "supply_block_before_6m_sec": 22, "total_supply_block_sec": 45, "spending_quotient": 68, "avg_unspent_minerals_early": 420, "macro_mechanic_efficiency_pct": 65 },
+      "Diamond":     { "workers_at_5m": 44, "workers_at_7m": 60, "supply_block_before_6m_sec": 15, "total_supply_block_sec": 35, "spending_quotient": 75, "avg_unspent_minerals_early": 320, "macro_mechanic_efficiency_pct": 75 },
+      "Master":      { "workers_at_5m": 47, "workers_at_7m": 64, "supply_block_before_6m_sec": 8,  "total_supply_block_sec": 22, "spending_quotient": 84, "avg_unspent_minerals_early": 230, "macro_mechanic_efficiency_pct": 85 },
+      "Grandmaster": { "workers_at_5m": 50, "workers_at_7m": 68, "supply_block_before_6m_sec": 4,  "total_supply_block_sec": 12, "spending_quotient": 92, "avg_unspent_minerals_early": 170, "macro_mechanic_efficiency_pct": 92 }
+    },
+    "Zerg": {
+      "Silver":      { "workers_at_5m": 34, "workers_at_7m": 48, "supply_block_before_6m_sec": 40, "total_supply_block_sec": 75, "spending_quotient": 54, "avg_unspent_minerals_early": 680, "macro_mechanic_efficiency_pct": 45 },
+      "Gold":        { "workers_at_5m": 40, "workers_at_7m": 56, "supply_block_before_6m_sec": 28, "total_supply_block_sec": 55, "spending_quotient": 62, "avg_unspent_minerals_early": 520, "macro_mechanic_efficiency_pct": 55 },
+      "Platinum":    { "workers_at_5m": 46, "workers_at_7m": 64, "supply_block_before_6m_sec": 20, "total_supply_block_sec": 42, "spending_quotient": 70, "avg_unspent_minerals_early": 400, "macro_mechanic_efficiency_pct": 65 },
+      "Diamond":     { "workers_at_5m": 52, "workers_at_7m": 70, "supply_block_before_6m_sec": 14, "total_supply_block_sec": 32, "spending_quotient": 78, "avg_unspent_minerals_early": 300, "macro_mechanic_efficiency_pct": 76 },
+      "Master":      { "workers_at_5m": 58, "workers_at_7m": 76, "supply_block_before_6m_sec": 7,  "total_supply_block_sec": 18, "spending_quotient": 86, "avg_unspent_minerals_early": 220, "macro_mechanic_efficiency_pct": 86 },
+      "Grandmaster": { "workers_at_5m": 62, "workers_at_7m": 80, "supply_block_before_6m_sec": 3,  "total_supply_block_sec": 10, "spending_quotient": 94, "avg_unspent_minerals_early": 160, "macro_mechanic_efficiency_pct": 93 }
+    },
+    "Protoss": {
+      "Silver":      { "workers_at_5m": 32, "workers_at_7m": 44, "supply_block_before_6m_sec": 40, "total_supply_block_sec": 75, "spending_quotient": 52, "avg_unspent_minerals_early": 690, "macro_mechanic_efficiency_pct": 45 },
+      "Gold":        { "workers_at_5m": 38, "workers_at_7m": 52, "supply_block_before_6m_sec": 30, "total_supply_block_sec": 58, "spending_quotient": 60, "avg_unspent_minerals_early": 540, "macro_mechanic_efficiency_pct": 55 },
+      "Platinum":    { "workers_at_5m": 44, "workers_at_7m": 60, "supply_block_before_6m_sec": 22, "total_supply_block_sec": 44, "spending_quotient": 68, "avg_unspent_minerals_early": 410, "macro_mechanic_efficiency_pct": 65 },
+      "Diamond":     { "workers_at_5m": 49, "workers_at_7m": 65, "supply_block_before_6m_sec": 15, "total_supply_block_sec": 34, "spending_quotient": 76, "avg_unspent_minerals_early": 310, "macro_mechanic_efficiency_pct": 75 },
+      "Master":      { "workers_at_5m": 53, "workers_at_7m": 70, "supply_block_before_6m_sec": 8,  "total_supply_block_sec": 20, "spending_quotient": 85, "avg_unspent_minerals_early": 225, "macro_mechanic_efficiency_pct": 85 },
+      "Grandmaster": { "workers_at_5m": 56, "workers_at_7m": 74, "supply_block_before_6m_sec": 4,  "total_supply_block_sec": 11, "spending_quotient": 93, "avg_unspent_minerals_early": 165, "macro_mechanic_efficiency_pct": 92 }
+    }
+  },
+  "archetype_multipliers": {
+    "macro":         { "workers_at_5m": 1.00, "workers_at_7m": 1.00, "supply_block_before_6m_sec": 1.00, "avg_unspent_minerals_early": 1.00 },
+    "timing_attack": { "workers_at_5m": 0.85, "workers_at_7m": 0.85, "supply_block_before_6m_sec": 0.85, "avg_unspent_minerals_early": 0.90 },
+    "all_in":        { "workers_at_5m": 0.50, "workers_at_7m": 0.45, "supply_block_before_6m_sec": 0.65, "avg_unspent_minerals_early": 0.75 },
+    "cheese":        { "workers_at_5m": 0.40, "workers_at_7m": 0.35, "supply_block_before_6m_sec": 0.60, "avg_unspent_minerals_early": 0.70 },
+    "unclassified":  { "workers_at_5m": 0.85, "workers_at_7m": 0.85, "supply_block_before_6m_sec": 1.00, "avg_unspent_minerals_early": 1.00 }
+  }
+}

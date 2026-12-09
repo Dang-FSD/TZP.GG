@@ -1,0 +1,375 @@
+{
+  "brand": "TZP.GG",
+  "parser_engine": "sc2reader",
+  "parse_time_ms": 436,
+  "perspective_slot": 1,
+  "locale": "vi",
+  "summary_size_bytes": 5914,
+  "deterministic_summary": {
+    "schema_version": "2.0",
+    "replay_hash": "1a5e6959696274d95ecf9f31a4cf5e699eeff4520f873c384734c4f1f06b018d",
+    "match_context": {
+      "map_name": "Fear and Faith LE",
+      "matchup": "TvT",
+      "duration_sec": 528,
+      "player": {
+        "name": "TLOU",
+        "race": "Terran",
+        "result": "Win",
+        "mmr": null,
+        "league": "Unranked",
+        "apm": 158.1,
+        "spending_quotient": 74
+      },
+      "opponent": {
+        "name": "Abstract",
+        "race": "Terran",
+        "result": "Loss",
+        "mmr": null,
+        "league": "Unranked",
+        "apm": 59.7,
+        "spending_quotient": 40
+      }
+    },
+    "layer1_archetype": {
+      "player_archetype": "Late-Expand Terran Timing",
+      "archetype_category": "timing_attack",
+      "confidence": 0.72,
+      "opponent_archetype": "Unclassified / Hybrid Terran",
+      "detection_reasons": [
+        "Delayed natural CC at 179s after heavy early production.",
+        "Key structures before 04:30: Barracksx6, SupplyDepotx3, Refineryx2, CommandCenterx1."
+      ],
+      "early_build_order": [
+        {
+          "sec": 20,
+          "supply": 14,
+          "item": "SupplyDepot"
+        },
+        {
+          "sec": 42,
+          "supply": 16,
+          "item": "Barracks"
+        },
+        {
+          "sec": 46,
+          "supply": 16,
+          "item": "Refinery"
+        },
+        {
+          "sec": 77,
+          "supply": 19,
+          "item": "Barracks"
+        },
+        {
+          "sec": 83,
+          "supply": 19,
+          "item": "Barracks"
+        },
+        {
+          "sec": 93,
+          "supply": 19,
+          "item": "SupplyDepot"
+        },
+        {
+          "sec": 128,
+          "supply": 21,
+          "item": "Refinery"
+        },
+        {
+          "sec": 133,
+          "supply": 22,
+          "item": "SupplyDepot"
+        },
+        {
+          "sec": 179,
+          "supply": 27,
+          "item": "CommandCenter"
+        },
+        {
+          "sec": 237,
+          "supply": 31,
+          "item": "Barracks"
+        },
+        {
+          "sec": 238,
+          "supply": 31,
+          "item": "Barracks"
+        },
+        {
+          "sec": 238,
+          "supply": 31,
+          "item": "Barracks"
+        }
+      ]
+    },
+    "layer2_benchmark_comparison": {
+      "target_league": "Diamond",
+      "archetype_category": "timing_attack",
+      "metrics": {
+        "workers_at_5m": {
+          "actual": 25.0,
+          "target": 37.4,
+          "delta": -12.4,
+          "status": "below_target"
+        },
+        "workers_at_7m": {
+          "actual": 31.0,
+          "target": 51.0,
+          "delta": -20.0,
+          "status": "below_target"
+        },
+        "supply_block_before_6m_sec": {
+          "actual": 14.0,
+          "target": 12.8,
+          "delta": 1.2,
+          "status": "on_target"
+        },
+        "total_supply_block_sec": {
+          "actual": 67.0,
+          "target": 35.0,
+          "delta": 32.0,
+          "status": "below_target"
+        },
+        "spending_quotient": {
+          "actual": 74.0,
+          "target": 75.0,
+          "delta": -1.0,
+          "status": "on_target"
+        },
+        "avg_unspent_minerals_early": {
+          "actual": 578.8,
+          "target": 288.0,
+          "delta": 290.8,
+          "status": "below_target"
+        }
+      }
+    },
+    "layer3_snowball_analysis": {
+      "earliest_root_faults": [
+        {
+          "fault_id": "F1",
+          "fault_type": "WORKER_IDLE_GAP",
+          "start_sec": 89,
+          "end_sec": 150,
+          "duration_sec": 61,
+          "severity_score": 100.0,
+          "context": "Worker production paused for 61s before 06:00 (~5 workers missed).",
+          "details": {
+            "missed_workers_estimate": 5
+          }
+        },
+        {
+          "fault_id": "F2",
+          "fault_type": "RESOURCE_FLOAT_SPIKE",
+          "start_sec": 257,
+          "end_sec": 386,
+          "duration_sec": 129,
+          "severity_score": 99.2,
+          "context": "Unspent minerals spiked to 1745 (gas 191) while under 140 supply.",
+          "details": {
+            "peak_minerals": 1745,
+            "peak_gas": 191
+          }
+        }
+      ],
+      "major_engagements": [
+        {
+          "engagement_id": "E1",
+          "start_sec": 283,
+          "end_sec": 349,
+          "player_army_before": 800,
+          "opponent_army_before": 350,
+          "player_lost_value": 900,
+          "opponent_lost_value": 1350,
+          "trade_ratio": 1.5,
+          "key_units_lost": {
+            "Reaper": 9
+          },
+          "location_hint": "Bottom-Left Map"
+        },
+        {
+          "engagement_id": "E2",
+          "start_sec": 455,
+          "end_sec": 520,
+          "player_army_before": 1350,
+          "opponent_army_before": 200,
+          "player_lost_value": 1300,
+          "opponent_lost_value": 750,
+          "trade_ratio": 0.58,
+          "key_units_lost": {
+            "Marine": 26
+          },
+          "location_hint": "Bottom-Left Map"
+        }
+      ]
+    },
+    "estimated_performance_rank": {
+      "tier": "Platinum",
+      "division": 3,
+      "display_label": "Platinum 3",
+      "score_index": 63.0,
+      "overall_score": 63,
+      "macro_score": 55,
+      "micro_score": 71,
+      "confidence": 0.95,
+      "reason": "Tổng hợp từ Macro 55 (Gold 1) và Micro 71 (Platinum 1) — điều quân vượt trội hơn nhịp kinh tế.",
+      "reason_vi": "Tổng hợp từ Macro 55 (Gold 1) và Micro 71 (Platinum 1) — điều quân vượt trội hơn nhịp kinh tế.",
+      "reason_en": "Combined from Macro 55 (Gold 1) and Micro 71 (Platinum 1) — army micro outpaced economy.",
+      "overall_rank": {
+        "tier": "Platinum",
+        "division": 3,
+        "display_label": "Platinum 3",
+        "score_index": 63.0,
+        "reason": "Tổng hợp từ Macro 55 (Gold 1) và Micro 71 (Platinum 1) — điều quân vượt trội hơn nhịp kinh tế.",
+        "reason_vi": "Tổng hợp từ Macro 55 (Gold 1) và Micro 71 (Platinum 1) — điều quân vượt trội hơn nhịp kinh tế.",
+        "reason_en": "Combined from Macro 55 (Gold 1) and Micro 71 (Platinum 1) — army micro outpaced economy."
+      },
+      "macro_rank": {
+        "tier": "Gold",
+        "division": 1,
+        "display_label": "Gold 1",
+        "score_index": 55.0,
+        "reason": "Kinh tế đạt Gold 1: SQ 74, kẹt supply 12.7%, 25 dân @ 05:00, 31 dân @ 07:00, tồn khoáng sớm TB 579 (đã chỉnh ngưỡng dân theo bài ép sớm).",
+        "reason_vi": "Kinh tế đạt Gold 1: SQ 74, kẹt supply 12.7%, 25 dân @ 05:00, 31 dân @ 07:00, tồn khoáng sớm TB 579 (đã chỉnh ngưỡng dân theo bài ép sớm).",
+        "reason_en": "Economy rated Gold 1: SQ 74, 12.7% supply block, 25 workers @ 05:00, 31 workers @ 07:00, avg early float 579 (worker target adjusted for aggressive timing)."
+      },
+      "micro_rank": {
+        "tier": "Platinum",
+        "division": 1,
+        "display_label": "Platinum 1",
+        "score_index": 71.0,
+        "reason": "Điều quân đạt Platinum 1: trade TB 1.06x (đỉnh 1.5x), hiệu suất đổi quân 49%, 158 APM.",
+        "reason_vi": "Điều quân đạt Platinum 1: trade TB 1.06x (đỉnh 1.5x), hiệu suất đổi quân 49%, 158 APM.",
+        "reason_en": "Army control rated Platinum 1: weighted trade 1.06x (peak 1.5x), 49% loss-value share, 158 APM."
+      }
+    },
+    "positive_highlights": [
+      {
+        "highlight_id": "P1",
+        "category": "engagement",
+        "metric_or_timestamp": "04:43 (E1, 1.5x trade)",
+        "summary": "Dominant trade at 04:43 (E1): eliminated 1350 enemy army value while losing only 900."
+      },
+      {
+        "highlight_id": "P2",
+        "category": "benchmark",
+        "metric_or_timestamp": "Early Supply Control (<06:00): 14.0 vs 12.8 (Diamond target)",
+        "summary": "Hit Diamond-tier benchmark on Early Supply Control (<06:00) (14.0 vs target 12.8)."
+      },
+      {
+        "highlight_id": "P3",
+        "category": "benchmark",
+        "metric_or_timestamp": "Spending Quotient (SQ): 74.0 vs 75.0 (Diamond target)",
+        "summary": "Hit Diamond-tier benchmark on Spending Quotient (SQ) (74.0 vs target 75.0)."
+      },
+      {
+        "highlight_id": "P4",
+        "category": "supply_discipline",
+        "metric_or_timestamp": "00:00 - 06:00 (0 major supply blocks)",
+        "summary": "Maintained clean supply production throughout the critical first 6 minutes."
+      }
+    ]
+  },
+  "ai_coach": {
+    "model_used": "gemini-3.8-flash",
+    "latency_ms": 374580,
+    "input_tokens": 1548,
+    "output_tokens": 1505,
+    "validation_warnings": [],
+    "report": {
+      "overall_grade": "B",
+      "overall_score": 73,
+      "headline_verdict": "Chiến thắng nhờ dồn ép quân số sớm từ 6 Barracks, nhưng đà snowball bị kìm hãm nghiêm trọng do dừng sản xuất SCV 61 giây và float hơn 1700 khoáng sản.",
+      "archetype_evaluation": {
+        "detected_style": "Late-Expand Terran Timing",
+        "execution_fit": "Delayed",
+        "summary": "Mở màn với 6 Barracks và Natural CC trễ ở giây 179 nhằm dồn ép Timing Attack, nhưng việc thiếu hụt SCV và trễ nhịp sản xuất khiến đợt công kích đạt ngưỡng sức mạnh chậm hơn dự kiến."
+      },
+      "pillar_scores": {
+        "macro_economy": 58,
+        "supply_management": 68,
+        "spending_efficiency": 74,
+        "engagements": 72
+      },
+      "root_cause_chain": [
+        {
+          "linked_fault_id": "F1",
+          "timestamp_sec": 29,
+          "cause": "Bị Supply Block 14 giây ngay từ giây thứ 29 khi Supply Depot đầu tiên chưa hoàn thành kịp thời.",
+          "snowball_effect": "Trì hoãn tiến độ Barracks và chu kỳ ép quân đầu trận, làm chậm nhịp Reaper/Marine ban đầu.",
+          "fix_action": "Đặt Supply Depot cố định ở 14 Supply (ngay mốc 100 khoáng sản đầu tiên) để dòng sản xuất không bị đứt quãng."
+        },
+        {
+          "linked_fault_id": "F2",
+          "timestamp_sec": 89,
+          "cause": "Dừng hoàn toàn việc mua SCV trong suốt 61 giây (từ 01:29 đến 02:30), làm mất khoảng 5 worker.",
+          "snowball_effect": "Lượng worker tại mốc 5:00 chỉ đạt 25 SCV (kém xa mục tiêu chuẩn 37.4 SCV), dẫn đến thiếu hụt kinh tế trầm trọng cho dàn 6 Barracks.",
+          "fix_action": "Gán Command Center vào Control Group riêng và tạo phản xạ bấm phím sản xuất SCV liên tục mỗi khi kiểm tra minimap."
+        },
+        {
+          "linked_fault_id": "F3",
+          "timestamp_sec": 257,
+          "cause": "Tích tụ tài nguyên dư thừa kéo dài 129 giây, khoáng sản đạt đỉnh 1745 trong khi chưa chạm trần 140 supply.",
+          "snowball_effect": "Lượng tài nguyên chết không được chuyển hóa thành Marine/Add-on ngay trước giao tranh E2 (04:43) và E1 (07:35), khiến trade ratio ở E1 chỉ đạt 0.58 dù trước đó đã áp đảo.",
+          "fix_action": "Khi khoáng sản vượt quá 400 mà production tabs đã chạy kín, lập tức bổ sung thêm CC thứ 3 hoặc xây thêm Barracks/Supply Depot để xả tiền."
+        }
+      ],
+      "key_timestamps": [
+        {
+          "timestamp_sec": 29,
+          "label": "Early Supply Block",
+          "category": "supply",
+          "severity": "warning",
+          "note": "Supply block kéo dài 14s làm chững nhịp sản xuất mở đầu."
+        },
+        {
+          "timestamp_sec": 89,
+          "label": "Đóng băng sản xuất SCV",
+          "category": "macro",
+          "severity": "critical",
+          "note": "CC rảnh rỗi suốt 61s khiến lượng worker tụt dốc, chỉ có 25 thợ ở phút thứ 5."
+        },
+        {
+          "timestamp_sec": 179,
+          "label": "Đặt Natural CC trễ",
+          "category": "decision",
+          "severity": "positive",
+          "note": "Chuyển hướng mở rộng sau khi đã chuẩn bị xong dàn 3 Barracks ban đầu."
+        },
+        {
+          "timestamp_sec": 257,
+          "label": "Float khoáng sản cực lớn",
+          "category": "macro",
+          "severity": "critical",
+          "note": "Khoáng sản dâng vọt lên đỉnh 1745, cho thấy chu kỳ sản xuất quân bị ngắt quãng."
+        },
+        {
+          "timestamp_sec": 283,
+          "label": "Giao tranh E2 quét sạch đối phương",
+          "category": "micro",
+          "severity": "positive",
+          "note": "Đổi 9 Reaper lấy 1350 giá trị quân đối thủ, đạt trade ratio áp đảo 1.5."
+        },
+        {
+          "timestamp_sec": 455,
+          "label": "Trade lỗ 26 Marine tại E1",
+          "category": "positioning",
+          "severity": "warning",
+          "note": "Mất 26 Marine (thiệt hại 1300) so với 750 bên đối thủ do thiếu sự hỗ trợ của công nghệ nâng cấp."
+        }
+      ],
+      "primary_drill": {
+        "title": "Kỷ luật duy trì SCV trước phút thứ 5",
+        "metric_key": "workers_at_5m",
+        "target_value": 37.0,
+        "how_to_practice": "Vào chế độ Custom đấu với AI Rỗng (Very Easy). Tập trung 100% sự chú ý vào Command Center: sản xuất SCV liên tục, tuyệt đối không để CC rảnh quá 2 giây và duy trì liên tục cho đến mốc 05:00.",
+        "next_games_goal": "Đạt tối thiểu 35 worker ở mốc 05:00 trong cả 3 trận ladder tiếp theo."
+      },
+      "secondary_tips": [
+        "Dựng thói quen xây 1 Supply Depot liên tục với 1 SCV chuyên trách ngay khi chạm mốc 32 Supply để tránh trôi tổng thời gian Supply Block lên đến 67 giây.",
+        "Với lối chơi 6 Barracks all-in/timing, hãy dồn khoáng sản dư thừa vào việc nâng cấp Stimpack/Combat Shield thay vì để trôi nổi hơn 1700 khoáng sản."
+      ]
+    }
+  }
+}
