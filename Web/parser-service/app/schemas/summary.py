@@ -4,15 +4,40 @@ from typing import Literal
 
 from pydantic import BaseModel, Field
 
-ArchetypeCategory = Literal["macro", "timing_attack", "all_in", "cheese", "unclassified"]
+ArchetypeCategory = Literal[
+    "macro",
+    "timing_attack",
+    "all_in",
+    "cheese",
+    "reactive_defense",
+    "unclassified",
+]
 FaultType = Literal[
     "EARLY_SUPPLY_BLOCK",
     "WORKER_IDLE_GAP",
     "RESOURCE_FLOAT_SPIKE",
     "LATE_EXPANSION",
     "MACRO_MECHANIC_DROP",
+    "HARASS_DEFENSE_BREACH",
 ]
 HighlightCategory = Literal["benchmark", "engagement", "supply_discipline", "economy", "victory"]
+BadgeCode = Literal[
+    "CLEAN_SUPPLY",
+    "WORKER_ENGINE",
+    "ZERO_FLOAT",
+    "TRADE_MASTER",
+    "DRILL_PASSED",
+]
+MetricConfidence = Literal["exact", "estimated"]
+
+
+class EarlyGasFloatMetrics(BaseModel):
+    """SC2-M20: Early Gas Float & Mineral-Gas Imbalance metrics (02:00-07:00)."""
+
+    avg_unspent_gas: float = 0.0
+    imbalance_sec: int = 0
+    peak_unspent_gas: int = 0
+    sample_count: int = 0
 
 
 class PlayerSummaryInfo(BaseModel):
@@ -39,11 +64,24 @@ class BuildOrderItem(BaseModel):
     item: str
 
 
+class HarassDamageSummary(BaseModel):
+    """SC2-M11 & SC2-B10: Post-game harass economic damage & defense breach flag."""
+
+    workers_killed_by_opp_before_5m: int = 0
+    workers_killed_by_opp_6_to_12m: int = 0
+    effective_workers_produced_5m: int | None = None
+    townhalls_destroyed_by_opp: int = 0
+    tech_structures_destroyed_by_opp: int = 0
+    harass_defense_breach: bool = False
+
+
 class ArchetypeDetectionResult(BaseModel):
     player_archetype: str
     archetype_category: ArchetypeCategory
     confidence: float = Field(ge=0.0, le=1.0)
     opponent_archetype: str
+    opponent_archetype_category: ArchetypeCategory = "unclassified"
+    is_proxy_detected: bool = False
     detection_reasons: list[str] = Field(default_factory=list)
     early_build_order: list[BuildOrderItem] = Field(default_factory=list)
 
@@ -82,12 +120,20 @@ class MajorEngagement(BaseModel):
     opponent_lost_value: int
     trade_ratio: float
     key_units_lost: dict[str, int] = Field(default_factory=dict)
+    # Stable machine code (e.g. TOP_LEFT, CENTER, ARMY_VALUE_CLIFF); the
+    # human-readable label is localized separately so stored data never
+    # depends on the viewer's language (PY-L02).
     location_hint: str = "Unknown"
+    location_hint_label: str | None = None
+    is_multi_prong: bool = False
 
 
 class SnowballAnalysis(BaseModel):
     earliest_root_faults: list[RootFault] = Field(default_factory=list)
     major_engagements: list[MajorEngagement] = Field(default_factory=list)
+    harass_defense_breach: bool = False
+    diagnostic_flags: list[str] = Field(default_factory=list)
+    coaching_directive: str | None = None
 
 
 class PositiveHighlight(BaseModel):
@@ -97,6 +143,21 @@ class PositiveHighlight(BaseModel):
     category: HighlightCategory
     metric_or_timestamp: str
     summary: str
+
+
+class MatchBadge(BaseModel):
+    """Post-game badge (A3): a stable code plus its numeric evidence value.
+
+    Only the code is language-neutral; display labels are resolved by the
+    client's i18n so a badge can never be stored in the wrong language.
+    """
+
+    code: BadgeCode
+    value: float = 0.0
+
+    @property
+    def badge_code(self) -> str:
+        return self.code
 
 
 ANALYSIS_SCHEMA_VERSION = "2.0"
@@ -133,6 +194,8 @@ class EstimatedPerformanceRank(BaseModel):
     micro_rank: RankEstimate
     one_sided_match: bool = False
     one_sided_reason: str | None = None
+    one_sided_reason_vi: str | None = None
+    one_sided_reason_en: str | None = None
 
 
 class DeterministicSummary(BaseModel):
@@ -146,3 +209,9 @@ class DeterministicSummary(BaseModel):
     layer3_snowball_analysis: SnowballAnalysis
     estimated_performance_rank: EstimatedPerformanceRank
     positive_highlights: list[PositiveHighlight] = Field(default_factory=list)
+    badges: list[MatchBadge] = Field(default_factory=list)
+    early_gas_float: EarlyGasFloatMetrics | None = None
+    metric_confidence: dict[str, MetricConfidence] = Field(default_factory=dict)
+    harass_damage: HarassDamageSummary | None = None
+    upgrade_timings: dict[str, int] = Field(default_factory=dict)
+    expansion_timings: dict[str, int] = Field(default_factory=dict)

@@ -45,7 +45,18 @@
    - NEVER read StarCraft II process memory, inject DLLs, or draw in-game overlays.
    - During `IN_GAME_PASSIVE`, both `App/desktop` and `App/agent` MUST remain 100% silent (zero macro/supply reminders or popups).
 
-6. **Frontend & UI Invariants:**
+6. **Cross-Cutting Prevention Rules (added after the deep audit):**
+   - **Locale:** NEVER copy a `deterministicSummary` across locales — re-parse the stored `.SC2Replay` deterministically in the target locale instead (fall back to the stored summary only when the file is gone, flagged). AI coach notes are *derived data* (generated at read time from the viewed locale's `aiReport.key_timestamps`, stable id `ai-<analysisId>-<i>`); never persist them per-language. Every new display string ships with EN + VI keys and passes `verify_i18n`.
+   - **Socket.io:** `auth` must always use the callback form (`auth: (cb) => cb({ token })`); every `room:join_*` must re-join on reconnect and be permission-checked server-side.
+   - **Desktop popup path:** NO synchronous I/O before `showInactive()` on the LOADING hot path (cache folder stats / SC2 install info; broadcast status after showing). NEVER call `focus()` while StarCraft II is running in any state — surface windows with `showInactive()` + `flashFrame()` only. Every async enrichment is epoch-guarded; a manually dismissed popup stays dismissed for that loading screen. The popup sits on the display under the mouse cursor (`getDisplayNearestPoint(getCursorScreenPoint())`, overridable per-config from `/devices`), 260px tall via `setBounds`.
+   - **Poller debounce (never flap, never lose silence):** `ScreenLoading` (non-replay) outranks stale ended players; score screen, or `allEnded && screens empty` from `IN_GAME_PASSIVE`, is `POST_GAME`; any lobby screen is `IDLE`. Leaving `LOADING` needs 3 consecutive failed polls; leaving `IN_GAME_PASSIVE` needs ≥ 6s of silence. Replays (`isReplay`) never trigger the popup, toasts, or auto-upload.
+   - **3-2-1 countdown hold:** When `ScreenLoading` disappears, KEEP the popup in `LOADING` with `setIgnoreMouseEvents(true)` while `displayTime < 0.5`; transition to `IN_GAME_PASSIVE` (then `hide()` + `popup:reset` + `setIgnoreMouseEvents(false)`) at whichever comes first: (a) `displayTime >= 0.5`, or (b) 3.5s elapsed since `ScreenLoading` disappeared (Custom/Vs-AI fallback where `displayTime` may never advance).
+   - **No self-scouting:** Decode `&lt;CLAN&gt;`/`<sp/>` and strip `[CLAN]`/`<CLAN>`/`#12345` from `:6119` names. If "you" cannot be uniquely identified, the opponent is UNKNOWN — never fall back to `players[1]` (that scouts yourself 50% of the time) and never issue an MMR lookup.
+   - **Replay watcher (A1):** Upload only after size+mtime are stable across a 1.5s gap, the file opens exclusively, and the first 4 bytes are the MPQ signature (`MPQ\x1B`). Mark a replay "seen" ONLY after a successful upload; failures go to the persistent retry queue (2s → 5s → 15s → parked until sign-in/resume). One shared in-flight lock for watcher + batch scan; dedupe folders by `realpath` + lowercase (OneDrive junctions); `fs.watch` errors must re-attach after 5s, never crash.
+   - **Server:** Every upsert against a unique index must handle `E11000` (retry the read); every outbound `fetch` needs `AbortSignal.timeout`; every `.select()` must include the fields actually read; no silent `catch {}` — log with context.
+   - **Parser:** `trade_ratio` always goes through `safe_trade_ratio` (cap `9.99`); one tier's rejection (e.g. `NOT_1V1`) must never block later tiers (`TOO_SHORT` still fails fast).
+
+7. **Frontend & UI Invariants:**
    - **Navbar:** Must remain strictly on **1 single horizontal row** (`whitespace-nowrap shrink-0`) at `1024px–1366px+` Desktop/Browser widths.
    - **ECharts (`ProfileTrendChart` & `LinkedTelemetryCharts`):** NEVER assume `containerRef.current` exists on initial mount if an empty-state branch skips the ref; always initialize lazily inside the `[series]` effect + attach `ResizeObserver` + sanitize `NaN`/`null`.
    - **No Regression:** Always preserve Battle.net OAuth2 + Guest fallback, Multi-Region (`US`/`EU`/`KR`), 3-Race tabs (`Terran`/`Zerg`/`Protoss`), `Re-analyze` button, 2D Minimap (`E1`/`E2`), real-time Socket.io notes (`note:created` & `note:deleted`), `/coaching`, and Desktop `openReplayInGame` / `scanAndUploadReplays`.
@@ -76,6 +87,7 @@
    cd C:\Vscode\TZP.GG\App\desktop
    npm run typecheck
    npm run build
+   npm test
    ```
 
 4. **Live MongoDB / API Sanity Check (when backend is running):**

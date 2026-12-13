@@ -39,6 +39,8 @@ export interface ISc2Profile {
   currentLeague?: string;
   raceRanks?: IRaceRankEntry[];
   lastSyncedAt?: Date;
+  /** Provenance of the profileId: Blizzard SC2 Profile ID vs SC2 Pulse character ID. */
+  idSource?: "blizzard" | "sc2pulse";
 }
 
 export interface IAgentToken {
@@ -76,6 +78,10 @@ export interface IUser extends Document {
   recentExternalMatches: IExternalLadderMatch[];
   agentTokens: IAgentToken[];
   activeDrill?: IActiveDrill;
+  desktopLiveState?: {
+    state: AgentDeviceState;
+    updatedAt: Date;
+  };
   quota: {
     plan: "free" | "pro" | "coach";
     dailyAiCount: number;
@@ -93,7 +99,7 @@ const UserSchema = new Schema<IUser>(
     sc2CharacterName: { type: String, required: true, trim: true },
     authProvider: { type: String, enum: ["guest", "battlenet"], default: "guest" },
     role: { type: String, enum: ["player", "coach", "admin"], default: "player" },
-    preferredLocale: { type: String, enum: ["vi", "en"], default: "vi" },
+    preferredLocale: { type: String, enum: ["vi", "en"], default: "en" },
     coachingShareCode: { type: String, unique: true, sparse: true },
     sc2Profiles: {
       type: [
@@ -129,6 +135,7 @@ const UserSchema = new Schema<IUser>(
             default: [],
           },
           lastSyncedAt: { type: Date },
+          idSource: { type: String, enum: ["blizzard", "sc2pulse"], default: "blizzard" },
         },
       ],
       default: [],
@@ -188,6 +195,14 @@ const UserSchema = new Schema<IUser>(
           playedAt: Date,
         },
       ],
+    },
+    desktopLiveState: {
+      state: {
+        type: String,
+        enum: ["ONLINE", "IDLE", "LOADING", "IN_GAME", "OFFLINE"],
+        default: "OFFLINE",
+      },
+      updatedAt: { type: Date, default: () => new Date() },
     },
     quota: {
       plan: { type: String, enum: ["free", "pro", "coach"], default: "free" },

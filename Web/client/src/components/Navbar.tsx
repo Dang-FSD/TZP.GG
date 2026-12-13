@@ -3,6 +3,7 @@ import { Link, useLocation } from "react-router-dom";
 import {
   BarChart3,
   BookOpen,
+  Check,
   ChevronDown,
   Globe,
   GraduationCap,
@@ -10,34 +11,48 @@ import {
   Home,
   Laptop,
   LogOut,
+  Menu,
   Radar,
   Radio,
   Shield,
   Sparkles,
   UploadCloud,
   User,
+  X,
 } from "lucide-react";
 import { useAuth } from "../app/AuthContext";
+import { useI18n } from "../i18n";
+import { COMING_SOON_LANGUAGES, SUPPORTED_LANGUAGES } from "../i18n/languages";
 
 export function Navbar() {
   const { user, locale, setLocale, loginAsGuest, logout, bnetOAuthEnabled } = useAuth();
+  const { t } = useI18n();
   const location = useLocation();
   const [showQuickLogin, setShowQuickLogin] = useState(false);
   const [showMoreMenu, setShowMoreMenu] = useState(false);
+  const [showLangMenu, setShowLangMenu] = useState(false);
+  const [showMobileMenu, setShowMobileMenu] = useState(false);
   const [charInput, setCharInput] = useState("");
   const [busy, setBusy] = useState(false);
   const moreRef = useRef<HTMLDivElement | null>(null);
+  const langRef = useRef<HTMLDivElement | null>(null);
 
-  const isVi = locale === "vi";
+  const currentLang =
+    SUPPORTED_LANGUAGES.find((l) => l.code === locale) ?? SUPPORTED_LANGUAGES[0];
 
   useEffect(() => {
     setShowMoreMenu(false);
+    setShowLangMenu(false);
+    setShowMobileMenu(false);
   }, [location.pathname]);
 
   useEffect(() => {
     const onDocClick = (e: MouseEvent) => {
       if (moreRef.current && !moreRef.current.contains(e.target as Node)) {
         setShowMoreMenu(false);
+      }
+      if (langRef.current && !langRef.current.contains(e.target as Node)) {
+        setShowLangMenu(false);
       }
     };
     document.addEventListener("mousedown", onDocClick);
@@ -58,13 +73,13 @@ export function Navbar() {
   };
 
   const navLinkClass = (path: string) =>
-    `inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg px-2.5 py-1.5 text-xs font-semibold transition xl:px-3 xl:text-[13px] ${
+    `inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-lg px-2 py-1 text-[11px] font-semibold transition xl:gap-1.5 xl:px-3 xl:py-1.5 xl:text-[13px] ${
       location.pathname === path
         ? "bg-sky-500/15 text-sky-300 ring-1 ring-sky-500/30"
         : "text-slate-300 hover:bg-slate-800/70 hover:text-white"
     }`;
 
-  const morePaths = ["/coaching", "/live", "/devices", "/demo", "/about"];
+  const morePaths = ["/scouting", "/coaching", "/live", "/devices", "/demo", "/about"];
   const moreActive = morePaths.includes(location.pathname);
 
   return (
@@ -85,37 +100,40 @@ export function Navbar() {
             <nav className="hidden items-center gap-1 md:flex">
               <Link to="/" className={navLinkClass("/")}>
                 <Home className="h-3.5 w-3.5 shrink-0 text-slate-400" />
-                {isVi ? "Trang chủ" : "Home"}
+                {t("nav.home")}
               </Link>
               <Link to="/profile" className={navLinkClass("/profile")}>
                 <BarChart3 className="h-3.5 w-3.5 shrink-0 text-sky-400" />
-                {isVi ? "Hồ sơ" : "Profile"}
+                {t("nav.profile")}
               </Link>
               <Link to="/upload" className={navLinkClass("/upload")}>
                 <UploadCloud className="h-3.5 w-3.5 shrink-0 text-emerald-400" />
-                Upload
+                {t("nav.upload")}
               </Link>
               <Link to="/academy" className={navLinkClass("/academy")}>
                 <BookOpen className="h-3.5 w-3.5 shrink-0 text-indigo-400" />
-                {isVi ? "Học viện" : "Academy"}
+                {t("nav.academy")}
               </Link>
-              <Link to="/scouting" className={navLinkClass("/scouting")}>
+              <Link to="/scouting" className={`${navLinkClass("/scouting")} hidden xl:inline-flex`}>
                 <Radar className="h-3.5 w-3.5 shrink-0 text-amber-400" />
-                {isVi ? "Soi Smurf" : "Scouting"}
+                {t("nav.scouting")}
               </Link>
 
-              {/* Secondary Tools Dropdown ("Khám phá") */}
+              {/* Secondary Tools Dropdown ("Explore" / "Khám phá") */}
               <div ref={moreRef} className="relative shrink-0">
                 <button
                   type="button"
-                  onClick={() => setShowMoreMenu((v) => !v)}
-                  className={`inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-lg px-2.5 py-1.5 text-xs font-semibold transition xl:px-3 xl:text-[13px] ${
+                  onClick={() => {
+                    setShowMoreMenu((v) => !v);
+                    setShowLangMenu(false);
+                  }}
+                  className={`inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-lg px-2 py-1 text-[11px] font-semibold transition xl:px-3 xl:py-1.5 xl:text-[13px] ${
                     moreActive || showMoreMenu
                       ? "bg-sky-500/15 text-sky-300 ring-1 ring-sky-500/30"
                       : "text-slate-300 hover:bg-slate-800/70 hover:text-white"
                   }`}
                 >
-                  {isVi ? "Khám phá" : "Explore"}
+                  {t("nav.explore")}
                   <ChevronDown
                     className={`h-3.5 w-3.5 shrink-0 transition-transform ${
                       showMoreMenu ? "rotate-180" : ""
@@ -126,14 +144,21 @@ export function Navbar() {
                 {showMoreMenu && (
                   <div className="absolute left-0 mt-2 w-56 rounded-xl border border-slate-800 bg-[#0e1526]/98 p-1.5 shadow-2xl shadow-black/60 backdrop-blur-xl">
                     <Link
+                      to="/scouting"
+                      className="flex items-center gap-2.5 rounded-lg px-3 py-2 text-xs font-semibold text-slate-200 transition hover:bg-slate-800/80 hover:text-white xl:hidden"
+                    >
+                      <Radar className="h-4 w-4 text-amber-400" />
+                      <div>{t("nav.scouting")}</div>
+                    </Link>
+                    <Link
                       to="/coaching"
                       className="flex items-center gap-2.5 rounded-lg px-3 py-2 text-xs font-semibold text-slate-200 transition hover:bg-slate-800/80 hover:text-white"
                     >
                       <GraduationCap className="h-4 w-4 text-purple-400" />
                       <div>
-                        <div>Coaching 1-1</div>
+                        <div>{t("nav.coaching")}</div>
                         <div className="text-[10px] font-normal text-slate-400">
-                          {isVi ? "Top 3 lỗi gốc & chuỗi 20 trận" : "Top 3 faults & 20-game trend"}
+                          {t("nav.coachingDesc")}
                         </div>
                       </div>
                     </Link>
@@ -143,9 +168,9 @@ export function Navbar() {
                     >
                       <Radio className="h-4 w-4 text-rose-400" />
                       <div>
-                        <div>Live Hub</div>
+                        <div>{t("nav.liveHub")}</div>
                         <div className="text-[10px] font-normal text-slate-400">
-                          {isVi ? "Soi đối thủ Pre-Game real-time" : "Live pre-game opponent scout"}
+                          {t("nav.liveHubDesc")}
                         </div>
                       </div>
                     </Link>
@@ -155,9 +180,9 @@ export function Navbar() {
                     >
                       <Laptop className="h-4 w-4 text-sky-400" />
                       <div>
-                        <div>{isVi ? "Thiết bị (Agent)" : "Devices (Agent)"}</div>
+                        <div>{t("nav.devices")}</div>
                         <div className="text-[10px] font-normal text-slate-400">
-                          {isVi ? "Ghép nối Desktop & Auto-Upload" : "Pair Desktop & Auto-Upload"}
+                          {t("nav.devicesDesc")}
                         </div>
                       </div>
                     </Link>
@@ -167,9 +192,9 @@ export function Navbar() {
                     >
                       <Sparkles className="h-4 w-4 text-emerald-400" />
                       <div>
-                        <div>{isVi ? "Trận mẫu (Demo)" : "Live Demo Match"}</div>
+                        <div>{t("nav.demo")}</div>
                         <div className="text-[10px] font-normal text-slate-400">
-                          {isVi ? "Xem thử báo cáo không cần login" : "Preview report without login"}
+                          {t("nav.demoDesc")}
                         </div>
                       </div>
                     </Link>
@@ -180,9 +205,9 @@ export function Navbar() {
                     >
                       <HeartHandshake className="h-4 w-4 text-amber-400" />
                       <div>
-                        <div>{isVi ? "Giới thiệu & Credits" : "About & Credits"}</div>
+                        <div>{t("nav.about")}</div>
                         <div className="text-[10px] font-normal text-slate-400">
-                          {isVi ? "Tác giả, công nghệ & lời cảm ơn" : "Author, stack & acknowledgments"}
+                          {t("nav.aboutDesc")}
                         </div>
                       </div>
                     </Link>
@@ -193,27 +218,104 @@ export function Navbar() {
           </div>
 
           <div className="flex shrink-0 items-center gap-2 whitespace-nowrap">
-            {/* Bilingual VI / EN Switcher */}
-            <div className="inline-flex shrink-0 items-center rounded-lg border border-slate-800 bg-slate-900/90 p-0.5 text-xs font-semibold">
-              <Globe className="mx-1.5 h-3.5 w-3.5 shrink-0 text-slate-400" />
+            {/* Mobile hamburger (<768px): opens navigation drawer */}
+            <button
+              type="button"
+              onClick={() => setShowMobileMenu(true)}
+              aria-label={t("nav.openMenu")}
+              className="inline-flex shrink-0 items-center justify-center rounded-lg border border-slate-800 bg-slate-900/90 p-2 text-slate-200 transition hover:border-slate-700 hover:text-white md:hidden"
+            >
+              <Menu className="h-4 w-4" />
+            </button>
+
+            {/* Extensible Language Dropdown (🌐 EN ▾) */}
+            <div ref={langRef} className="relative shrink-0">
               <button
                 type="button"
-                onClick={() => setLocale("vi")}
-                className={`rounded-md px-2 py-1 transition ${
-                  locale === "vi" ? "bg-sky-500 text-slate-950" : "text-slate-400 hover:text-white"
+                onClick={() => {
+                  setShowLangMenu((v) => !v);
+                  setShowMoreMenu(false);
+                }}
+                aria-label="Select Language"
+                className={`inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg border px-2.5 py-1.5 text-xs font-bold transition ${
+                  showLangMenu
+                    ? "border-sky-500/60 bg-sky-500/15 text-sky-200"
+                    : "border-slate-800 bg-slate-900/90 text-slate-200 hover:border-slate-700 hover:text-white"
                 }`}
               >
-                VI
+                <Globe className="h-3.5 w-3.5 shrink-0 text-sky-400" />
+                <span>{currentLang.shortLabel}</span>
+                <ChevronDown
+                  className={`h-3 w-3 shrink-0 text-slate-400 transition-transform ${
+                    showLangMenu ? "rotate-180" : ""
+                  }`}
+                />
               </button>
-              <button
-                type="button"
-                onClick={() => setLocale("en")}
-                className={`rounded-md px-2 py-1 transition ${
-                  locale === "en" ? "bg-sky-500 text-slate-950" : "text-slate-400 hover:text-white"
-                }`}
-              >
-                EN
-              </button>
+
+              {showLangMenu && (
+                <div className="absolute right-0 mt-2 w-56 rounded-xl border border-slate-800 bg-[#0e1526]/98 p-1.5 shadow-2xl shadow-black/60 backdrop-blur-xl">
+                  <div className="px-2.5 py-1 text-[10px] font-bold tracking-wider text-slate-500 uppercase">
+                    {t("nav.languageHeader")}
+                  </div>
+                  {SUPPORTED_LANGUAGES.map((lang) => {
+                    const active = locale === lang.code;
+                    return (
+                      <button
+                        key={lang.code}
+                        type="button"
+                        onClick={() => {
+                          setLocale(lang.code);
+                          setShowLangMenu(false);
+                        }}
+                        className={`flex w-full items-center justify-between rounded-lg px-2.5 py-2 text-xs font-semibold transition ${
+                          active
+                            ? "bg-sky-500/15 text-sky-200"
+                            : "text-slate-200 hover:bg-slate-800/80 hover:text-white"
+                        }`}
+                      >
+                        <span className="inline-flex items-center gap-2">
+                          <span>{lang.flag}</span>
+                          <span>{lang.nativeLabel}</span>
+                          {lang.badge && (
+                            <span className="rounded bg-slate-800 px-1.5 py-0.5 text-[9px] font-bold text-slate-400 uppercase">
+                              {t("nav.defaultBadge")}
+                            </span>
+                          )}
+                        </span>
+                        {active && <Check className="h-3.5 w-3.5 text-sky-400" />}
+                      </button>
+                    );
+                  })}
+
+                  <div className="my-1.5 border-t border-slate-800/80" />
+                  <div className="space-y-0.5">
+                    {COMING_SOON_LANGUAGES.map((soon) => (
+                      <div
+                        key={soon.code}
+                        className="flex cursor-not-allowed items-center justify-between rounded-lg px-2.5 py-1.5 text-xs text-slate-500"
+                      >
+                        <span className="inline-flex items-center gap-2">
+                          <span className="opacity-65">{soon.flag}</span>
+                          <span>{soon.nativeLabel}</span>
+                        </span>
+                        <span className="text-[10px] font-semibold uppercase text-slate-600">
+                          {t("nav.comingSoon")}
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+
+                  <div className="mt-1.5 border-t border-slate-800/80 pt-1.5">
+                    <Link
+                      to="/about#contact"
+                      onClick={() => setShowLangMenu(false)}
+                      className="block rounded-lg px-2.5 py-1.5 text-center text-[11px] font-semibold text-sky-400 transition hover:bg-sky-500/10 hover:text-sky-300"
+                    >
+                      {t("nav.helpTranslate")}
+                    </Link>
+                  </div>
+                </div>
+              )}
             </div>
 
             {user ? (
@@ -227,7 +329,7 @@ export function Navbar() {
                 <button
                   type="button"
                   onClick={logout}
-                  title={isVi ? "Đăng xuất" : "Sign out"}
+                  title={t("nav.signOut")}
                   className="ml-0.5 shrink-0 text-slate-400 hover:text-rose-400"
                 >
                   <LogOut className="h-3.5 w-3.5" />
@@ -253,7 +355,7 @@ export function Navbar() {
                   onClick={() => setShowQuickLogin(true)}
                   className="hidden shrink-0 whitespace-nowrap rounded-lg border border-slate-700 bg-slate-900 px-2.5 py-1.5 text-xs font-semibold text-slate-300 transition hover:border-slate-500 hover:text-white sm:inline-block"
                 >
-                  Guest
+                  {t("nav.guest")}
                 </button>
               </div>
             )}
@@ -261,41 +363,134 @@ export function Navbar() {
         </div>
       </header>
 
+      {showMobileMenu && (
+        <div className="fixed inset-0 z-50 md:hidden">
+          <button
+            type="button"
+            aria-label={t("nav.closeMenu")}
+            onClick={() => setShowMobileMenu(false)}
+            className="absolute inset-0 bg-black/75 backdrop-blur-sm"
+          />
+          <div className="absolute inset-y-0 right-0 flex w-72 max-w-[85vw] flex-col border-l border-slate-800 bg-[#0e1526] p-4 shadow-2xl">
+            <div className="mb-3 flex items-center justify-between">
+              <span className="text-sm font-bold text-white">{t("nav.menu")}</span>
+              <button
+                type="button"
+                onClick={() => setShowMobileMenu(false)}
+                aria-label={t("nav.closeMenu")}
+                className="rounded-lg border border-slate-800 bg-slate-900/90 p-1.5 text-slate-300 transition hover:text-white"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+            <nav className="flex flex-col gap-1 overflow-y-auto">
+              <Link to="/" onClick={() => setShowMobileMenu(false)} className={navLinkClass("/")}>
+                <Home className="h-3.5 w-3.5 shrink-0 text-slate-400" />
+                {t("nav.home")}
+              </Link>
+              <Link to="/profile" onClick={() => setShowMobileMenu(false)} className={navLinkClass("/profile")}>
+                <BarChart3 className="h-3.5 w-3.5 shrink-0 text-sky-400" />
+                {t("nav.profile")}
+              </Link>
+              <Link to="/upload" onClick={() => setShowMobileMenu(false)} className={navLinkClass("/upload")}>
+                <UploadCloud className="h-3.5 w-3.5 shrink-0 text-emerald-400" />
+                {t("nav.upload")}
+              </Link>
+              <Link to="/academy" onClick={() => setShowMobileMenu(false)} className={navLinkClass("/academy")}>
+                <BookOpen className="h-3.5 w-3.5 shrink-0 text-indigo-400" />
+                {t("nav.academy")}
+              </Link>
+              <Link to="/scouting" onClick={() => setShowMobileMenu(false)} className={navLinkClass("/scouting")}>
+                <Radar className="h-3.5 w-3.5 shrink-0 text-amber-400" />
+                {t("nav.scouting")}
+              </Link>
+              <Link to="/coaching" onClick={() => setShowMobileMenu(false)} className={navLinkClass("/coaching")}>
+                <GraduationCap className="h-3.5 w-3.5 shrink-0 text-purple-400" />
+                {t("nav.coaching")}
+              </Link>
+              <Link to="/live" onClick={() => setShowMobileMenu(false)} className={navLinkClass("/live")}>
+                <Radio className="h-3.5 w-3.5 shrink-0 text-rose-400" />
+                {t("nav.liveHub")}
+              </Link>
+              <Link to="/devices" onClick={() => setShowMobileMenu(false)} className={navLinkClass("/devices")}>
+                <Laptop className="h-3.5 w-3.5 shrink-0 text-sky-400" />
+                {t("nav.devices")}
+              </Link>
+              <Link to="/demo" onClick={() => setShowMobileMenu(false)} className={navLinkClass("/demo")}>
+                <Sparkles className="h-3.5 w-3.5 shrink-0 text-emerald-400" />
+                {t("nav.demo")}
+              </Link>
+              <Link to="/about" onClick={() => setShowMobileMenu(false)} className={navLinkClass("/about")}>
+                <HeartHandshake className="h-3.5 w-3.5 shrink-0 text-amber-400" />
+                {t("nav.about")}
+              </Link>
+            </nav>
+            <div className="mt-4 border-t border-slate-800/80 pt-3">
+              <div className="mb-2 px-1 text-[10px] font-bold tracking-wider text-slate-500 uppercase">
+                {t("nav.languageHeader")}
+              </div>
+              <div className="flex gap-2">
+                {SUPPORTED_LANGUAGES.map((lang) => (
+                  <button
+                    key={lang.code}
+                    type="button"
+                    onClick={() => setLocale(lang.code)}
+                    className={`inline-flex flex-1 items-center justify-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs font-bold transition ${
+                      locale === lang.code
+                        ? "border-sky-500/60 bg-sky-500/15 text-sky-200"
+                        : "border-slate-800 bg-slate-900/90 text-slate-200 hover:border-slate-700 hover:text-white"
+                    }`}
+                  >
+                    <span>{lang.flag}</span>
+                    <span>{lang.shortLabel}</span>
+                  </button>
+                ))}
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
       {showQuickLogin && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4 backdrop-blur-sm">
           <div className="w-full max-w-md rounded-2xl border border-slate-800 bg-[#111827] p-6 shadow-2xl">
-            <h3 className="text-lg font-bold text-white">
-              {isVi ? "Đăng nhập TZP.GG" : "Sign In to TZP.GG"}
-            </h3>
+            <h3 className="text-lg font-bold text-white">{t("nav.signInTitle")}</h3>
 
             <div className="mt-4 space-y-2">
-              <a
-                href="/api/v1/auth/bnet"
-                className="flex w-full items-center justify-center gap-2 rounded-xl bg-[#0074E0] px-4 py-3 text-sm font-bold text-white shadow-lg shadow-blue-600/25 transition hover:bg-[#0086FF]"
-              >
-                <Shield className="h-4 w-4" />
-                {isVi ? "Đăng nhập với Battle.net" : "Sign in with Battle.net"}
-              </a>
+              {bnetOAuthEnabled ? (
+                <a
+                  href="/api/v1/auth/bnet"
+                  className="flex w-full items-center justify-center gap-2 rounded-xl bg-[#0074E0] px-4 py-3 text-sm font-bold text-white shadow-lg shadow-blue-600/25 transition hover:bg-[#0086FF]"
+                >
+                  <Shield className="h-4 w-4" />
+                  {t("nav.signInBattleNet")}
+                </a>
+              ) : (
+                <button
+                  type="button"
+                  disabled
+                  aria-disabled="true"
+                  title={t("nav.battleNetUnavailable")}
+                  className="flex w-full cursor-not-allowed items-center justify-center gap-2 rounded-xl bg-[#0074E0]/40 px-4 py-3 text-sm font-bold text-white/60 opacity-60"
+                >
+                  <Shield className="h-4 w-4" />
+                  {t("nav.signInBattleNet")}
+                </button>
+              )}
               {!bnetOAuthEnabled && (
                 <p className="text-center text-[11px] text-amber-300/80">
-                  {isVi
-                    ? "Lưu ý dev: điền BNET_CLIENT_ID & BNET_CLIENT_SECRET trong Web/server/.env rồi restart server để kích hoạt OAuth2."
-                    : "Dev note: configure BNET_CLIENT_ID & BNET_CLIENT_SECRET in Web/server/.env and restart server to activate OAuth2."}
+                  {t("nav.battleNetUnavailable")}
                 </p>
               )}
             </div>
 
             <div className="my-4 flex items-center gap-3 text-[11px] font-bold text-slate-500 uppercase">
               <div className="h-px flex-1 bg-slate-800" />
-              <span>{isVi ? "Hoặc dùng thử nhanh (Guest)" : "Or Quick Guest Trial"}</span>
+              <span>{t("nav.orGuestTrial")}</span>
               <div className="h-px flex-1 bg-slate-800" />
             </div>
 
-            <p className="text-xs text-slate-400">
-              {isVi
-                ? "Nhập tên nhân vật StarCraft II của bạn để tự nhận diện góc nhìn (POV), xem thống kê tài khoản và theo dõi bài tập 3 trận."
-                : "Enter your StarCraft II character name for automatic POV detection, profile stats, and Next 3 Games Drill tracking."}
-            </p>
+            <p className="text-xs text-slate-400">{t("nav.guestHint")}</p>
             <form onSubmit={handleQuickLogin} className="mt-3 space-y-4">
               <input
                 type="text"
@@ -304,7 +499,7 @@ export function Navbar() {
                 maxLength={32}
                 value={charInput}
                 onChange={(e) => setCharInput(e.target.value)}
-                placeholder={isVi ? "VD: TLOU, Maru, KuroSC2..." : "e.g. TLOU, Maru, KuroSC2..."}
+                placeholder={t("nav.guestPlaceholder")}
                 className="w-full rounded-xl border border-slate-700 bg-slate-950 px-4 py-2.5 text-sm text-white placeholder-slate-500 focus:border-sky-500 focus:outline-none"
               />
               <div className="flex justify-end gap-2">
@@ -313,14 +508,14 @@ export function Navbar() {
                   onClick={() => setShowQuickLogin(false)}
                   className="rounded-lg px-4 py-2 text-sm font-medium text-slate-300 hover:bg-slate-800"
                 >
-                  {isVi ? "Hủy" : "Cancel"}
+                  {t("common.cancel")}
                 </button>
                 <button
                   type="submit"
                   disabled={busy}
                   className="rounded-lg bg-sky-500 px-5 py-2 text-sm font-semibold text-slate-950 hover:bg-sky-400 disabled:opacity-50"
                 >
-                  {busy ? "..." : isVi ? "Bắt đầu ngay" : "Continue"}
+                  {busy ? "..." : t("nav.startNow")}
                 </button>
               </div>
             </form>

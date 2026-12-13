@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { Link, useNavigate, useSearchParams } from "react-router-dom";
 import {
   AlertTriangle,
@@ -14,12 +14,45 @@ import {
   TrendingUp,
   Users,
 } from "lucide-react";
-import type { CoachingOverviewDTO } from "@tzp/shared-types";
+import type { CoachingOverviewDTO, Locale } from "@tzp/shared-types";
 import { useAuth } from "../app/AuthContext";
 import { ProfileTrendChart } from "../components/charts/ProfileTrendChart";
 import { Sc2RankBadge } from "../components/rank/Sc2RankBadge";
+import { localizeResult, useI18n } from "../i18n";
 import { api } from "../lib/api";
 import { formatMmSs, raceBadgeClass } from "../lib/format";
+
+const API_BASE = (import.meta.env.VITE_API_URL as string | undefined) || "";
+
+/**
+ * `api.getCoachingOverview` does not forward `locale` yet, so the server always
+ * answered in VI and EN coaches saw Vietnamese fault labels. This page-local
+ * call keeps the shared API client untouched (P8 scope lock) while sending the
+ * active locale so labels/faults match the UI language.
+ */
+async function fetchCoachingOverview(
+  range: number,
+  shareCode: string | undefined,
+  locale: Locale,
+): Promise<CoachingOverviewDTO> {
+  const params = new URLSearchParams({ range: String(range), locale });
+  if (shareCode && shareCode.trim()) params.set("shareCode", shareCode.trim());
+  const token = localStorage.getItem("tzp_token");
+  const headers: Record<string, string> = {};
+  if (token) headers.Authorization = `Bearer ${token}`;
+
+  const resp = await fetch(`${API_BASE}/api/v1/coaching/overview?${params.toString()}`, {
+    headers,
+    signal: AbortSignal.timeout(20000),
+  });
+  if (!resp.ok) {
+    const body = (await resp.json().catch(() => null)) as
+      | { message?: string; error?: string }
+      | null;
+    throw new Error(body?.message || body?.error || `HTTP ${resp.status}`);
+  }
+  return (await resp.json()) as CoachingOverviewDTO;
+}
 
 function DeltaBadge({ val }: { val: number }) {
   if (Math.abs(val) < 0.1) {
@@ -40,9 +73,9 @@ function DeltaBadge({ val }: { val: number }) {
 
 export function CoachingPage() {
   const { user, locale } = useAuth();
+  const { isVi, t } = useI18n();
   const navigate = useNavigate();
   const [searchParams, setSearchParams] = useSearchParams();
-  const isVi = locale === "vi";
 
   const initialCode = searchParams.get("code") || "";
   const [range, setRange] = useState<10 | 20>(20);
@@ -53,21 +86,54 @@ export function CoachingPage() {
   const [error, setError] = useState<string | null>(null);
   const [copiedCode, setCopiedCode] = useState(false);
   const [regenerating, setRegenerating] = useState(false);
+  const [toast, setToast] = useState<string | null>(null);
+  const toastTimerRef = useRef<number | null>(null);
+  const copiedTimerRef = useRef<number | null>(null);
+
+  const showToast = (message: string, ttlMs = 6000) => {
+    setToast(message);
+    if (toastTimerRef.current !== null) window.clearTimeout(toastTimerRef.current);
+    toastTimerRef.current = window.setTimeout(() => {
+      setToast(null);
+      toastTimerRef.current = null;
+    }, ttlMs);
+  };
+
+  useEffect(() => {
+    return () => {
+      if (toastTimerRef.current !== null) window.clearTimeout(toastTimerRef.current);
+      if (copiedTimerRef.current !== null) window.clearTimeout(copiedTimerRef.current);
+      toastTimerRef.current = null;
+      copiedTimerRef.current = null;
+    };
+  }, []);
 
   const loadOverview = useCallback(async () => {
-    if (!user && !activeCode) return;
+    if (!user && !activeCode) {
+      // Leaving a student view while signed out must not keep stale data on screen.
+      setOverview(null);
+      setError(null);
+      setLoading(false);
+      return;
+    }
     setLoading(true);
     setError(null);
     try {
-      const data = await api.getCoachingOverview(range, activeCode || undefined);
+      const data = await fetchCoachingOverview(range, activeCode || undefined, locale);
       setOverview(data);
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Failed to load coaching overview");
+      setError(
+        err instanceof Error && err.message
+          ? err.message
+          : locale === "vi"
+            ? "Không tải được dữ liệu Coaching. Vui lòng thử lại."
+            : "Failed to load coaching overview. Please try again.",
+      );
       setOverview(null);
     } finally {
       setLoading(false);
     }
-  }, [user, range, activeCode]);
+  }, [user, range, activeCode, locale]);
 
   useEffect(() => {
     void loadOverview();
@@ -94,9 +160,21 @@ export function CoachingPage() {
     const code = overview?.student.coachingShareCode;
     if (!code) return;
     const shareLink = `${window.location.origin}/coaching?code=${encodeURIComponent(code)}`;
-    await navigator.clipboard.writeText(shareLink);
-    setCopiedCode(true);
-    setTimeout(() => setCopiedCode(false), 2500);
+    try {
+      await navigator.clipboard.writeText(shareLink);
+      setCopiedCode(true);
+      if (copiedTimerRef.current !== null) window.clearTimeout(copiedTimerRef.current);
+      copiedTimerRef.current = window.setTimeout(() => {
+        setCopiedCode(false);
+        copiedTimerRef.current = null;
+      }, 2500);
+    } catch {
+      showToast(
+        isVi
+          ? "Không sao chép được link mời. Hãy chọn mã và copy thủ công."
+          : "Could not copy the invite link. Please copy the code manually.",
+      );
+    }
   };
 
   const handleRegenerateCode = async () => {
@@ -105,6 +183,13 @@ export function CoachingPage() {
     try {
       await api.getCoachingShareCode(true);
       await loadOverview();
+      showToast(isVi ? "Đã tạo mã mời Coaching mới." : "Coaching invite code rotated.");
+    } catch (err) {
+      showToast(
+        `${isVi ? "Không tạo được mã mời mới." : "Failed to rotate the invite code."} ${
+          err instanceof Error ? err.message : ""
+        }`.trim(),
+      );
     } finally {
       setRegenerating(false);
     }
@@ -112,13 +197,18 @@ export function CoachingPage() {
 
   return (
     <div className="space-y-6">
+      {toast && (
+        <div className="fixed right-5 bottom-5 z-50 max-w-sm rounded-xl border border-purple-500/40 bg-purple-950/95 px-4 py-3 text-xs font-semibold text-purple-100 shadow-2xl backdrop-blur">
+          {toast}
+        </div>
+      )}
       {/* Header + Coach 1-1 Student Code Lookup */}
       <section className="rounded-2xl border border-slate-800 bg-gradient-to-br from-[#131b30] via-[#0e1526] to-[#0a0f1c] p-6">
         <div className="flex flex-wrap items-start justify-between gap-5">
           <div>
             <div className="inline-flex items-center gap-2 rounded-full border border-purple-500/40 bg-purple-500/15 px-3 py-1 text-xs font-bold text-purple-200">
               <GraduationCap className="h-4 w-4" />
-              {isVi ? "GĐ4 · KHÔNG GIAN TIẾN BỘ & COACHING 1-1" : "PHASE 4 · 1-1 COACHING & PROGRESSION"}
+              {t("coaching.badge")}
             </div>
             <h1 className="mt-2.5 text-2xl font-black tracking-tight text-white">
               {isVi
@@ -257,7 +347,7 @@ export function CoachingPage() {
 
               <div className="mt-4 grid grid-cols-3 gap-2 text-center">
                 <div className="rounded-xl bg-[#0c1322] p-2.5">
-                  <div className="text-[10px] text-slate-400">Macro Δ</div>
+                  <div className="text-[10px] text-slate-400">{t("coaching.macroDelta")}</div>
                   <div className="mt-1 flex items-center justify-center gap-1">
                     <span className="font-mono-tabular text-base font-black text-sky-300">
                       {overview.summary.avgMacroScore}
@@ -266,7 +356,7 @@ export function CoachingPage() {
                   </div>
                 </div>
                 <div className="rounded-xl bg-[#0c1322] p-2.5">
-                  <div className="text-[10px] text-slate-400">Micro Δ</div>
+                  <div className="text-[10px] text-slate-400">{t("coaching.microDelta")}</div>
                   <div className="mt-1 flex items-center justify-center gap-1">
                     <span className="font-mono-tabular text-base font-black text-purple-300">
                       {overview.summary.avgMicroScore}
@@ -275,7 +365,7 @@ export function CoachingPage() {
                   </div>
                 </div>
                 <div className="rounded-xl bg-[#0c1322] p-2.5">
-                  <div className="text-[10px] text-slate-400">Avg SQ Δ</div>
+                  <div className="text-[10px] text-slate-400">{t("coaching.sqDelta")}</div>
                   <div className="mt-1 flex items-center justify-center gap-1">
                     <span className="font-mono-tabular text-base font-black text-amber-300">
                       {overview.summary.avgSq}
@@ -403,16 +493,22 @@ export function CoachingPage() {
                     : "Progression Chart: Macro vs Micro Rank & SQ"}
                 </h2>
                 <p className="text-xs text-slate-400">
-                  {isVi
-                    ? "Bấm trực tiếp vào từng điểm trên biểu đồ để nhảy vào trang Mổ băng trận đó."
-                    : "Click any point to open that match's full replay report."}
+                  {overview.mode === "coach_view"
+                    ? isVi
+                      ? "Chế độ Coach: chỉ xem tiến bộ của học viên — không mở được báo cáo chi tiết từng trận."
+                      : "Coach mode: read-only progression view — individual match reports stay private to the student."
+                    : isVi
+                      ? "Bấm trực tiếp vào từng điểm trên biểu đồ để nhảy vào trang Mổ băng trận đó."
+                      : "Click any point to open that match's full replay report."}
                 </p>
               </div>
             </div>
             <ProfileTrendChart
               series={overview.progressionSeries}
               locale={locale}
-              onSelectMatch={(id) => navigate(`/matches/${id}`)}
+              onSelectMatch={
+                overview.mode === "self" ? (id) => navigate(`/matches/${id}`) : undefined
+              }
             />
           </section>
 
@@ -434,13 +530,13 @@ export function CoachingPage() {
                   >
                     <div className="flex items-center gap-3">
                       <span
-                        className={`w-12 rounded py-0.5 text-center font-black uppercase ${
+                        className={`w-14 rounded py-0.5 text-center font-black uppercase ${
                           m.result === "Win"
                             ? "bg-emerald-500/20 text-emerald-300"
                             : "bg-rose-500/20 text-rose-300"
                         }`}
                       >
-                        {m.result}
+                        {localizeResult(m.result, locale)}
                       </span>
                       <span className="font-bold text-white">{m.mapName}</span>
                       <span className="font-mono-tabular rounded bg-slate-800 px-1.5 py-0.5 text-sky-300">

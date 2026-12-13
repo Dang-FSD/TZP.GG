@@ -24,9 +24,33 @@ function signLocalUrl(objectKey: string, expiresMs: number): string {
     .digest("hex");
 }
 
+/** Fixed-length safe HMAC comparison (timingSafeEqual throws on length mismatch). */
+function safeTimingSafeEqual(a: Buffer, b: Buffer): boolean {
+  if (a.length !== b.length) return false;
+  return crypto.timingSafeEqual(a, b);
+}
+
+/** Clean a client-supplied filename for Content-Disposition (strip quotes / path traversal). */
+export function sanitizeFilename(filename: string | undefined | null): string {
+  const raw = String(filename ?? "").trim();
+  if (!raw) return "match.SC2Replay";
+  // Neutralize CR/LF and path separators before taking the basename
+  const cleaned = raw.replace(/[\r\n]+/g, " ").replace(/\\/g, "/");
+  const base = path.basename(cleaned.replace(/"/g, "'")).trim();
+  if (!base || base === "." || base === "..") return "match.SC2Replay";
+  return base;
+}
+
 function sanitizeKeyToPath(objectKey: string): string {
   const safeName = objectKey.replace(/[^a-zA-Z0-9._/-]/g, "_").replace(/\.\./g, "_");
   return path.join(LOCAL_UPLOADS_DIR, safeName);
+}
+
+function getLocalPublicApiUrl(): string {
+  return String(env.PUBLIC_API_URL || "")
+    .trim()
+    .replace(/\/+$/, "")
+    .replace(/^(https?:\/\/)localhost(?=[:/]|$)/i, "$1127.0.0.1");
 }
 
 class LocalDiskStorageAdapter implements StorageAdapter {
@@ -36,7 +60,7 @@ class LocalDiskStorageAdapter implements StorageAdapter {
     const expires = Date.now() + 5 * 60 * 1000;
     const sig = signLocalUrl(objectKey, expires);
     const params = new URLSearchParams({ key: objectKey, expires: String(expires), sig });
-    return `${env.PUBLIC_API_URL}/api/v1/storage/local/upload?${params.toString()}`;
+    return `${getLocalPublicApiUrl()}/api/v1/storage/local/upload?${params.toString()}`;
   }
 
   async getPresignedGetUrl(objectKey: string, downloadFilename?: string): Promise<string> {
@@ -46,9 +70,9 @@ class LocalDiskStorageAdapter implements StorageAdapter {
       key: objectKey,
       expires: String(expires),
       sig,
-      ...(downloadFilename ? { filename: downloadFilename } : {}),
+      ...(downloadFilename ? { filename: sanitizeFilename(downloadFilename) } : {}),
     });
-    return `${env.PUBLIC_API_URL}/api/v1/storage/local/download?${params.toString()}`;
+    return `${getLocalPublicApiUrl()}/api/v1/storage/local/download?${params.toString()}`;
   }
 
   async saveBuffer(objectKey: string, data: Buffer): Promise<void> {
@@ -70,7 +94,10 @@ class LocalDiskStorageAdapter implements StorageAdapter {
     const expNum = Number(expires);
     if (!Number.isFinite(expNum) || Date.now() > expNum) return false;
     const expected = signLocalUrl(objectKey, expNum);
-    return crypto.timingSafeEqual(Buffer.from(expected), Buffer.from(sig.padEnd(expected.length, "0").slice(0, expected.length)));
+    const expectedBuf = Buffer.from(expected, "utf-8");
+    const sigBuf = Buffer.from(String(sig ?? ""), "utf-8");
+    if (expectedBuf.length !== sigBuf.length) return false;
+    return safeTimingSafeEqual(expectedBuf, sigBuf);
   }
 }
 
@@ -102,9 +129,7 @@ class CloudflareR2StorageAdapter implements StorageAdapter {
     const cmd = new GetObjectCommand({
       Bucket: env.R2_BUCKET,
       Key: objectKey,
-      ResponseContentDisposition: downloadFilename
-        ? `attachment; filename="${downloadFilename}"`
-        : undefined,
+      ResponseContentDisposition: downloadFilename ? `attachment; filename="${sanitizeFilename(downloadFilename)}"` : undefined,
     });
     return getSignedUrl(this.client, cmd, { expiresIn: 600 });
   }

@@ -82,6 +82,12 @@ export const api = {
       bnetOAuthEnabled: boolean;
     }>("/api/v1/auth/me"),
 
+  updatePreferredLocale: (preferredLocale: Locale) =>
+    apiFetch<{ preferredLocale: Locale; persisted: boolean }>("/api/v1/auth/preferences", {
+      method: "PATCH",
+      body: JSON.stringify({ preferredLocale }),
+    }),
+
   getDemoMatch: (locale: Locale) =>
     apiFetch<MatchDetailResponseDTO>(`/api/v1/demo/match?locale=${locale}`),
 
@@ -194,8 +200,8 @@ export const api = {
   },
 
   // --- Phase 3 & 4: Multi-Region/Race Player Stats, Coaching & Device Pairing ---
-  getProfileStats: (range = 20, race = "ALL", region = "ALL") => {
-    const params = new URLSearchParams({ range: String(range), race, region });
+  getProfileStats: (range = 20, race = "ALL", region = "ALL", locale: Locale = "en") => {
+    const params = new URLSearchParams({ range: String(range), race, region, locale });
     return apiFetch<ProfileStatsDTO>(`/api/v1/profile/stats?${params.toString()}`);
   },
 
@@ -253,6 +259,8 @@ export const api = {
     state: "IDLE" | "LOADING" | "IN_GAME_PASSIVE" | "POST_GAME";
     opponentName?: string;
     opponentRace?: string;
+    opponentType?: "user" | "computer";
+    aiDifficulty?: string;
     mapName?: string;
     region?: string;
   }) =>

@@ -26,10 +26,18 @@ import type {
   AnalysisProgressPayload,
   CoachNoteDTO,
   Locale,
+  MatchBadgeCode,
   MatchDetailResponseDTO,
   ShareVisibility,
 } from "@tzp/shared-types";
 import { useAuth } from "../../app/AuthContext";
+import {
+  localizeBadge,
+  localizeBadgeDesc,
+  localizeLocationHint,
+  localizeResult,
+  useI18n,
+} from "../../i18n";
 import { api } from "../../lib/api";
 import { getDesktopBridge } from "../../lib/desktopBridge";
 import {
@@ -38,7 +46,7 @@ import {
   gradeColorClass,
   raceBadgeClass,
 } from "../../lib/format";
-import { getSocket } from "../../lib/socket";
+import { getSocket, onSocketConnect } from "../../lib/socket";
 import { LinkedTelemetryCharts } from "../charts/LinkedTelemetryCharts";
 import { Sc2RankBadge, getRankTheme } from "../rank/Sc2RankBadge";
 
@@ -46,6 +54,77 @@ interface MatchDetailViewProps {
   detail: MatchDetailResponseDTO;
   onRefresh: (overrideLocale?: Locale) => Promise<void>;
   readOnlyShare?: boolean;
+  /** True while the page is generating the report in the newly selected language. */
+  localeSwitchPending?: boolean;
+}
+
+const API_BASE = ((import.meta.env.VITE_API_URL as string | undefined) || "").replace(/\/+$/, "");
+
+/** Minimap PNGs are stored as relative API paths; prefix them for cross-origin web clients (CLI-C01). */
+function withApiBase(url: string): string {
+  if (!url || /^(https?:|data:|blob:)/i.test(url)) return url;
+  return `${API_BASE}${url.startsWith("/") ? "" : "/"}${url}`;
+}
+
+const LOCATION_HINT_CODES = new Set([
+  "TOP_LEFT",
+  "TOP_CENTER",
+  "TOP_RIGHT",
+  "MIDDLE_LEFT",
+  "MIDDLE_RIGHT",
+  "CENTER_LEFT",
+  "CENTER_RIGHT",
+  "LEFT_CENTER",
+  "RIGHT_CENTER",
+  "BOTTOM_LEFT",
+  "BOTTOM_CENTER",
+  "BOTTOM_RIGHT",
+  "CENTER",
+  "MIDDLE",
+  "CENTRE",
+  "ARMY_VALUE_CLIFF",
+]);
+
+/** Known codes are localized via i18n; legacy readable hints are already display-ready. */
+function resolveLocationHint(hint: string | undefined, loc: Locale): string {
+  const code = String(hint || "")
+    .trim()
+    .toUpperCase()
+    .replace(/[-\s/]+/g, "_");
+  if (LOCATION_HINT_CODES.has(code)) return localizeLocationHint(code, loc);
+  return hint || localizeLocationHint(undefined, loc);
+}
+
+const BADGE_TONES: Record<MatchBadgeCode, string> = {
+  CLEAN_SUPPLY: "border-emerald-500/35 bg-emerald-500/10 text-emerald-200",
+  WORKER_ENGINE: "border-sky-500/35 bg-sky-500/10 text-sky-200",
+  ZERO_FLOAT: "border-amber-500/35 bg-amber-500/10 text-amber-200",
+  TRADE_MASTER: "border-purple-500/35 bg-purple-500/10 text-purple-200",
+  DRILL_PASSED: "border-teal-500/35 bg-teal-500/10 text-teal-200",
+};
+
+const SHARE_VISIBILITY_KEYS = {
+  public: "share.public",
+  unlisted: "share.unlisted",
+  private: "share.private",
+} as const;
+
+
+function formatBadgeValue(code: MatchBadgeCode, value: number): string {
+  switch (code) {
+    case "CLEAN_SUPPLY":
+      return `${Number.isFinite(value) ? value.toFixed(1) : 0}%`;
+    case "WORKER_ENGINE":
+      return `${Math.round(value)} workers`;
+    case "ZERO_FLOAT":
+      return `SQ ${Math.round(value)}`;
+    case "TRADE_MASTER":
+      return `${Number.isFinite(value) ? value.toFixed(2) : 0}x`;
+    case "DRILL_PASSED":
+      return `+${Math.round(value)}`;
+    default:
+      return String(value);
+  }
 }
 
 function extractTimestampSec(text: string): number | null {
@@ -61,12 +140,12 @@ export function MatchDetailView({
   detail,
   onRefresh,
   readOnlyShare = false,
+  localeSwitchPending = false,
 }: MatchDetailViewProps) {
   const { user, locale, setLocale } = useAuth();
-  const isVi = locale === "vi";
+  const { isVi, t } = useI18n();
 
   const [activeTimestampSec, setActiveTimestampSec] = useState<number | null>(null);
-  const [switchingLocale, setSwitchingLocale] = useState(false);
   const [reanalyzing, setReanalyzing] = useState(false);
   const [reanalyzeProgress, setReanalyzeProgress] = useState<{
     pct: number;
@@ -76,6 +155,27 @@ export function MatchDetailView({
   const [showShareModal, setShowShareModal] = useState(false);
   const [showJumpGuide, setShowJumpGuide] = useState(false);
   const [copiedLink, setCopiedLink] = useState(false);
+  const [actionError, setActionError] = useState<string | null>(null);
+  const copiedTimerRef = useRef<number | null>(null);
+  const actionErrorTimerRef = useRef<number | null>(null);
+
+  const showActionError = (message: string) => {
+    setActionError(message);
+    if (actionErrorTimerRef.current !== null) {
+      window.clearTimeout(actionErrorTimerRef.current);
+    }
+    actionErrorTimerRef.current = window.setTimeout(() => {
+      setActionError(null);
+      actionErrorTimerRef.current = null;
+    }, 6000);
+  };
+
+  useEffect(() => {
+    return () => {
+      if (copiedTimerRef.current !== null) window.clearTimeout(copiedTimerRef.current);
+      if (actionErrorTimerRef.current !== null) window.clearTimeout(actionErrorTimerRef.current);
+    };
+  }, []);
 
   // Add Note form state
   const [noteMinSec, setNoteMinSec] = useState("04:43");
@@ -96,11 +196,13 @@ export function MatchDetailView({
     setLocalNotes(detail.notes);
   }, [detail.notes]);
 
-  // Phase 4: Real-time Collaborative Notes via Socket.io (`room:join_match`)
+  // Phase 4 + 2-Phase Streaming: Join match room for real-time Notes. Re-join on
+  // every socket reconnect because Socket.io drops room memberships (CLI-R02).
   useEffect(() => {
     if (detail.isDemo) return;
     const socket = getSocket();
-    socket.emit("room:join_match", detail.userMatch.id);
+    const joinRoom = () => socket.emit("room:join_match", detail.userMatch.id);
+    const unsubscribeConnect = onSocketConnect(joinRoom);
 
     const onNoteCreated = (payload: { userMatchId: string; note: CoachNoteDTO }) => {
       if (payload.userMatchId !== detail.userMatch.id) return;
@@ -119,6 +221,7 @@ export function MatchDetailView({
     socket.on("note:deleted", onNoteDeleted);
 
     return () => {
+      unsubscribeConnect();
       socket.emit("room:leave_match", detail.userMatch.id);
       socket.off("note:created", onNoteCreated);
       socket.off("note:deleted", onNoteDeleted);
@@ -143,28 +246,37 @@ export function MatchDetailView({
     chartsAnchorRef.current?.scrollIntoView({ behavior: "smooth", block: "center" });
   };
 
+  // Single analysis-event subscription: handles explicit Re-analyze progress and
+  // Phase 2 AI streaming fill (the two old `analysis:completed` listeners are
+  // merged here), with a hard 3-minute poll ceiling (CLI-R07).
   useEffect(() => {
-    if (!reanalyzing || detail.isDemo) return;
+    if (detail.isDemo) return;
     const socket = getSocket();
-    socket.emit("room:join_match", userMatch.id);
+    const joinRoom = () => socket.emit("room:join_match", userMatch.id);
+    const unsubscribeConnect = onSocketConnect(joinRoom);
 
     const onProgress = (payload: AnalysisProgressPayload) => {
-      if (payload.userMatchId !== userMatch.id) return;
+      if (payload.userMatchId !== userMatch.id || !reanalyzing) return;
       setReanalyzeProgress({ pct: payload.progressPct, message: payload.message, error: null });
     };
 
     const onCompleted = (payload: { userMatchId: string }) => {
       if (payload.userMatchId !== userMatch.id) return;
-      setReanalyzeProgress({
-        pct: 100,
-        message: isVi ? "Hoàn tất phân tích lại v2.0!" : "Re-analysis v2.0 complete!",
-        error: null,
-      });
-      void onRefresh(locale).finally(() => setReanalyzing(false));
+      if (reanalyzing) {
+        setReanalyzeProgress({
+          pct: 100,
+          message: isVi ? "Hoàn tất phân tích lại v2.0!" : "Re-analysis v2.0 complete!",
+          error: null,
+        });
+        void onRefresh(locale).finally(() => setReanalyzing(false));
+        return;
+      }
+      // Phase 2 streaming fill / background analysis for this match room.
+      void onRefresh(locale);
     };
 
     const onFailed = (payload: { userMatchId: string; userMessage: string }) => {
-      if (payload.userMatchId !== userMatch.id) return;
+      if (payload.userMatchId !== userMatch.id || !reanalyzing) return;
       setReanalyzeProgress({ pct: 0, message: "", error: payload.userMessage });
       setReanalyzing(false);
     };
@@ -173,30 +285,52 @@ export function MatchDetailView({
     socket.on("analysis:completed", onCompleted);
     socket.on("analysis:failed", onFailed);
 
-    // Fallback poll in case Socket.io event arrived before room join
-    const pollTimer = window.setInterval(async () => {
-      try {
-        const fresh = await api.getMatchDetail(userMatch.id, locale);
-        if (fresh.analysis?.status === "COMPLETED" && !fresh.needsReanalysis) {
-          window.clearInterval(pollTimer);
-          await onRefresh(locale);
-          setReanalyzing(false);
-        } else if (fresh.analysis?.status === "FAILED") {
-          window.clearInterval(pollTimer);
+    // Fallback poll in case a Socket.io event arrived before the room join.
+    let pollTimer: number | null = null;
+    if (reanalyzing) {
+      const pollStartedAt = Date.now();
+      pollTimer = window.setInterval(async () => {
+        if (Date.now() - pollStartedAt > 180_000) {
+          if (pollTimer !== null) {
+            window.clearInterval(pollTimer);
+            pollTimer = null;
+          }
           setReanalyzeProgress({
             pct: 0,
             message: "",
-            error: fresh.analysis.errorMessage || "Re-analysis failed",
+            error: isVi
+              ? "Phân tích lại quá 3 phút — vui lòng thử lại sau hoặc tải lại trang."
+              : "Re-analysis exceeded 3 minutes — please try again or reload the page.",
           });
           setReanalyzing(false);
+          return;
         }
-      } catch {
-        // Ignore transient poll errors
-      }
-    }, 2500);
+        try {
+          const fresh = await api.getMatchDetail(userMatch.id, locale);
+          if (fresh.analysis?.status === "COMPLETED" && !fresh.needsReanalysis) {
+            if (pollTimer !== null) window.clearInterval(pollTimer);
+            pollTimer = null;
+            await onRefresh(locale);
+            setReanalyzing(false);
+          } else if (fresh.analysis?.status === "FAILED") {
+            if (pollTimer !== null) window.clearInterval(pollTimer);
+            pollTimer = null;
+            setReanalyzeProgress({
+              pct: 0,
+              message: "",
+              error: fresh.analysis.errorMessage || "Re-analysis failed",
+            });
+            setReanalyzing(false);
+          }
+        } catch {
+          // Ignore transient poll errors
+        }
+      }, 2500);
+    }
 
     return () => {
-      window.clearInterval(pollTimer);
+      unsubscribeConnect();
+      if (pollTimer !== null) window.clearInterval(pollTimer);
       socket.off("analysis:progress", onProgress);
       socket.off("analysis:completed", onCompleted);
       socket.off("analysis:failed", onFailed);
@@ -231,39 +365,53 @@ export function MatchDetailView({
     }
   };
 
-  const handleToggleReportLocale = async (targetLoc: Locale) => {
+  // Language switching has a single owner: MatchDetailPage calls
+  // `POST /coach-locale` and soft-refreshes. Here we only update the locale, so
+  // two requests can never race and the report is never unmounted (CLI-L02).
+  const handleToggleReportLocale = (targetLoc: Locale) => {
     setLocale(targetLoc);
-    if (detail.isDemo) {
-      await onRefresh(targetLoc);
-      return;
-    }
-    if (!readOnlyShare && user) {
-      setSwitchingLocale(true);
-      try {
-        await api.switchCoachLocale(userMatch.id, targetLoc);
-        await onRefresh(targetLoc);
-      } finally {
-        setSwitchingLocale(false);
-      }
-    }
   };
 
   const handleCopyShareLink = async () => {
-    await navigator.clipboard.writeText(shareUrl);
-    setCopiedLink(true);
-    setTimeout(() => setCopiedLink(false), 2000);
+    try {
+      await navigator.clipboard.writeText(shareUrl);
+      setCopiedLink(true);
+      if (copiedTimerRef.current !== null) window.clearTimeout(copiedTimerRef.current);
+      copiedTimerRef.current = window.setTimeout(() => {
+        setCopiedLink(false);
+        copiedTimerRef.current = null;
+      }, 2000);
+    } catch {
+      showActionError(isVi ? "Không sao chép được liên kết." : "Could not copy the share link.");
+    }
   };
 
   const handleUpdateVisibility = async (visibility: ShareVisibility) => {
     if (detail.isDemo || readOnlyShare) return;
-    await api.updateShareSettings(userMatch.id, { visibility });
-    await onRefresh();
+    try {
+      await api.updateShareSettings(userMatch.id, { visibility });
+      await onRefresh();
+    } catch (err) {
+      showActionError(
+        isVi
+          ? `Không cập nhật được quyền chia sẻ: ${err instanceof Error ? err.message : "lỗi không xác định"}`
+          : `Could not update share visibility: ${err instanceof Error ? err.message : "unknown error"}`,
+      );
+    }
   };
 
   const handleDownloadReplay = async () => {
     if (detail.isDemo) return;
-    const { downloadUrl } = await api.getDownloadUrl(userMatch.id);
-    window.open(downloadUrl, "_blank", "noopener,noreferrer");
+    try {
+      const { downloadUrl } = await api.getDownloadUrl(userMatch.id);
+      window.open(downloadUrl, "_blank", "noopener,noreferrer");
+    } catch (err) {
+      showActionError(
+        isVi
+          ? `Không tải được replay: ${err instanceof Error ? err.message : "lỗi không xác định"}`
+          : `Could not download the replay: ${err instanceof Error ? err.message : "unknown error"}`,
+      );
+    }
   };
 
   const handleOpenInSc2 = async () => {
@@ -304,18 +452,28 @@ export function MatchDetailView({
           res.error || (isVi ? "Không mở được file .SC2Replay." : "Failed to open .SC2Replay."),
         );
       }
+    } catch (err) {
+      showActionError(
+        isVi
+          ? `Không mở được replay trong SC2: ${err instanceof Error ? err.message : "lỗi không xác định"}`
+          : `Could not launch the replay in SC2: ${err instanceof Error ? err.message : "unknown error"}`,
+      );
     } finally {
       setOpeningInSc2(false);
     }
   };
 
   const handleDeleteNote = async (noteId: string) => {
-    if (detail.isDemo || !user) return;
+    if (detail.isDemo || readOnlyShare || !user) return;
     try {
       await api.deleteNote(noteId);
       setLocalNotes((prev) => prev.filter((n) => n.id !== noteId));
-    } catch {
-      // Ignore if unauthorized
+    } catch (err) {
+      showActionError(
+        isVi
+          ? `Không xóa được ghi chú: ${err instanceof Error ? err.message : "lỗi không xác định"}`
+          : `Could not delete the note: ${err instanceof Error ? err.message : "unknown error"}`,
+      );
     }
   };
 
@@ -343,6 +501,12 @@ export function MatchDetailView({
       });
       setNoteTitle("");
       setNoteBody("");
+    } catch (err) {
+      showActionError(
+        isVi
+          ? `Không lưu được ghi chú: ${err instanceof Error ? err.message : "lỗi không xác định"}`
+          : `Could not save the note: ${err instanceof Error ? err.message : "unknown error"}`,
+      );
     } finally {
       setSavingNote(false);
     }
@@ -377,7 +541,7 @@ export function MatchDetailView({
                     : "bg-rose-500/20 text-rose-300"
                 }`}
               >
-                {targetPlayer.result}
+                {localizeResult(targetPlayer.result, locale)}
               </span>
               <span className="rounded-md bg-slate-800 px-2 py-0.5 font-mono-tabular text-xs font-semibold text-sky-300">
                 {match.metadata.matchup}
@@ -413,7 +577,7 @@ export function MatchDetailView({
             {!detail.isDemo && !readOnlyShare && user && (
               <button
                 type="button"
-                disabled={reanalyzing || switchingLocale}
+                disabled={reanalyzing || localeSwitchPending}
                 onClick={() => void handleReanalyze()}
                 className={`inline-flex items-center gap-1.5 rounded-lg px-3.5 py-2 text-xs font-bold transition disabled:opacity-50 ${
                   detail.needsReanalysis
@@ -439,14 +603,14 @@ export function MatchDetailView({
             {/* Switch AI Report Language VI <-> EN without re-parsing */}
             <button
               type="button"
-              disabled={switchingLocale || reanalyzing}
+              disabled={localeSwitchPending || reanalyzing}
               onClick={() => handleToggleReportLocale(locale === "vi" ? "en" : "vi")}
               className="rounded-lg border border-slate-700 bg-slate-900 px-3 py-2 text-xs font-semibold text-slate-200 transition hover:border-sky-500/60 hover:text-white disabled:opacity-50"
             >
-              {switchingLocale
+              {localeSwitchPending
                 ? isVi
-                  ? "Đang chuyển ngôn ngữ AI..."
-                  : "Generating..."
+                  ? "Đang tạo báo cáo Tiếng Việt..."
+                  : "Generating English report..."
                 : locale === "vi"
                   ? "Xem báo cáo Tiếng Anh (EN)"
                   : "Switch Report to Vietnamese (VI)"}
@@ -527,6 +691,47 @@ export function MatchDetailView({
         )}
       </section>
 
+      {actionError && (
+        <div className="flex items-start justify-between gap-3 rounded-xl border border-rose-500/40 bg-rose-950/35 px-4 py-2.5 text-xs font-semibold text-rose-100">
+          <span>{actionError}</span>
+          <button
+            type="button"
+            onClick={() => setActionError(null)}
+            className="shrink-0 rounded px-1 text-rose-300 hover:text-white"
+            aria-label={isVi ? "Đóng thông báo lỗi" : "Dismiss error"}
+          >
+            ×
+          </button>
+        </div>
+      )}
+
+      {/* A3 Post-Game Badges: language-neutral codes resolved client-side */}
+      {summary?.badges && summary.badges.length > 0 && (
+        <section className="rounded-2xl border border-amber-500/25 bg-gradient-to-r from-amber-950/25 via-[#111827] to-[#0b1220] p-4 sm:p-5">
+          <div className="mb-2.5 flex items-center gap-2 text-xs font-bold tracking-wider text-amber-300 uppercase">
+            <Award className="h-4 w-4" />
+            {t("badge.title")}
+          </div>
+          <div className="flex flex-wrap gap-2">
+            {summary.badges.map((badge) => (
+              <span
+                key={badge.code}
+                title={localizeBadgeDesc(badge.code, locale)}
+                className={`inline-flex items-center gap-2 rounded-xl border px-3 py-1.5 text-xs font-bold ${
+                  BADGE_TONES[badge.code] ?? "border-slate-700 bg-slate-900 text-slate-200"
+                }`}
+              >
+                <Sparkles className="h-3.5 w-3.5" />
+                {localizeBadge(badge.code, locale)}
+                <span className="font-mono-tabular rounded bg-slate-950/50 px-1.5 py-0.5 text-[10px] text-slate-200">
+                  {formatBadgeValue(badge.code, badge.value)}
+                </span>
+              </span>
+            ))}
+          </div>
+        </section>
+      )}
+
       {report ? (
         <>
           {/* AI Verdict Card + 4 Pillars */}
@@ -548,7 +753,7 @@ export function MatchDetailView({
                   <div className="flex flex-wrap items-center gap-2">
                     <span className="inline-flex items-center gap-1 text-xs font-bold tracking-wider text-sky-400 uppercase">
                       <Sparkles className="h-3.5 w-3.5" />
-                      TZP AI Coach Verdict
+                      {t("match.verdictLabel")}
                     </span>
                     <span className="rounded-md bg-slate-800 px-2 py-0.5 text-xs font-semibold text-slate-200">
                       {report.archetype_evaluation.detected_style}
@@ -560,7 +765,9 @@ export function MatchDetailView({
                           : "bg-amber-500/15 text-amber-300"
                       }`}
                     >
-                      {report.archetype_evaluation.execution_fit}
+                      {report.archetype_evaluation.execution_fit === "On-Track"
+                        ? t("match.onTrack")
+                        : t("match.needsAdjustment")}
                     </span>
                   </div>
 
@@ -706,7 +913,9 @@ export function MatchDetailView({
                               ? "Chế độ Tự luyện Khách quan (Trận chênh lệch trình độ): "
                               : "Objective Self-Training Guard (One-Sided Match): "}
                           </span>
-                          {est.one_sided_reason ||
+                          {(isVi
+                            ? est.one_sided_reason_vi || est.one_sided_reason
+                            : est.one_sided_reason_en || est.one_sided_reason) ||
                             (isVi
                               ? "Đã hãm nhẹ trần điểm Micro để tránh ảo giác trình độ; hãy ưu tiên soi các lỗi Macro nền tảng bên dưới."
                               : "Micro ceiling was moderated to avoid rank inflation; focus on foundational Macro habits below.")}
@@ -935,7 +1144,7 @@ export function MatchDetailView({
                         <div className="mt-1.5 text-xs text-slate-400">
                           {isVi ? "Mất:" : "Lost:"} {eng.player_lost_value} vs{" "}
                           {isVi ? "Địch mất:" : "Opp lost:"} {eng.opponent_lost_value} ·{" "}
-                          {eng.location_hint}
+                          {resolveLocationHint(eng.location_hint, locale)}
                         </div>
                       </button>
                     ))}
@@ -988,11 +1197,98 @@ export function MatchDetailView({
           </section>
         </>
       ) : (
-        <div className="rounded-2xl border border-slate-800 bg-[#111827] p-8 text-center text-slate-400">
-          {isVi
-            ? "Báo cáo AI Coach đang được xử lý hoặc chưa khả dụng..."
-            : "AI Coach report is processing or unavailable..."}
-        </div>
+        <section className="space-y-5">
+          {/* Phase 1 Instant Deterministic Fast-Pass: 3 Rank Badges + Streaming AI Banner */}
+          <div className="rounded-2xl border border-sky-500/35 bg-gradient-to-r from-sky-950/40 via-[#111827] to-indigo-950/30 p-5">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div className="flex items-center gap-3">
+                <Loader2 className="h-5 w-5 shrink-0 animate-spin text-sky-400" />
+                <div>
+                  <div className="text-xs font-black tracking-wider text-sky-300 uppercase">
+                    {isVi
+                      ? "AI Coach đang phân tích sâu & dựng bản đồ 2D..."
+                      : "AI Coach is analyzing deeply & preparing 2D minimaps..."}
+                  </div>
+                  <p className="mt-0.5 text-xs text-slate-300">
+                    {isVi
+                      ? "3 Huy hiệu Rank, chỉ số SQ/APM và biểu đồ ECharts bên dưới đã sẵn sàng — nhận xét chi tiết & bản đồ 2D sẽ tự điền ngay khi xong."
+                      : "Your 3 Rank Badges, SQ/APM metrics, and ECharts below are ready now — AI coaching notes & 2D minimaps will stream in automatically."}
+                  </p>
+                </div>
+              </div>
+              <span className="rounded-full border border-emerald-500/35 bg-emerald-500/15 px-3 py-1 text-[11px] font-bold text-emerald-300">
+                {isVi ? "Pha 1 · Chỉ số tức thì" : "Phase 1 · Instant Telemetry"}
+              </span>
+            </div>
+          </div>
+
+          {summary?.estimated_performance_rank && (() => {
+            const est = summary.estimated_performance_rank;
+            return (
+              <div className="rounded-2xl border border-slate-800 bg-[#111827] p-6">
+                <div className="mb-4 flex flex-wrap items-center justify-between gap-2">
+                  <span className="text-xs font-bold tracking-wider text-slate-300 uppercase">
+                    {isVi
+                      ? "Hiệu suất Rank định lượng (Overall = Avg Macro & Micro)"
+                      : "Deterministic Performance Ranks (Overall = Avg Macro & Micro)"}
+                  </span>
+                  {summary.layer1_archetype?.player_archetype && (
+                    <span className="rounded-md bg-slate-800 px-2.5 py-1 text-xs font-semibold text-sky-200">
+                      {summary.layer1_archetype.player_archetype}
+                    </span>
+                  )}
+                </div>
+                <div className="grid grid-cols-1 gap-3 md:grid-cols-3">
+                  {(
+                    [
+                      {
+                        key: "overall",
+                        label: isVi ? "Tổng thể (Overall)" : "Overall",
+                        sub: "Avg(Macro, Micro)",
+                        data: est.overall_rank,
+                        score: est.overall_score ?? est.score_index,
+                      },
+                      {
+                        key: "macro",
+                        label: "Macro",
+                        sub: isVi ? "Kinh tế & Sản xuất" : "Economy & Production",
+                        data: est.macro_rank,
+                        score: est.macro_score,
+                      },
+                      {
+                        key: "micro",
+                        label: "Micro",
+                        sub: isVi ? "Điều quân & Giao tranh" : "Control & Combat",
+                        data: est.micro_rank,
+                        score: est.micro_score,
+                      },
+                    ] as const
+                  ).map((item) => {
+                    const leagueStr = item.data?.display_label ?? est.display_label;
+                    const reasonStr = isVi
+                      ? item.data?.reason_vi || item.data?.reason || est.reason
+                      : item.data?.reason_en || item.data?.reason || est.reason;
+                    return (
+                      <div
+                        key={item.key}
+                        className="flex flex-col items-center rounded-xl border border-slate-800 bg-[#0b1220] p-4 text-center"
+                      >
+                        <div className="mb-0.5 text-[11px] font-extrabold tracking-wider text-slate-100 uppercase">
+                          {item.label}
+                        </div>
+                        <div className="mb-2 text-[10px] text-slate-400">{item.sub}</div>
+                        <Sc2RankBadge league={leagueStr} score={item.score} size="md" />
+                        <p className="mt-2.5 text-[11px] leading-relaxed text-slate-400">
+                          {reasonStr}
+                        </p>
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+            );
+          })()}
+        </section>
       )}
 
       {/* Phase 4: 2D Tactical Minimap Engagements & Gemini Multimodal Positioning Critique */}
@@ -1037,7 +1333,7 @@ export function MatchDetailView({
             {activeMinimap ? (
               <div className="flex flex-col items-center rounded-xl border border-slate-800 bg-[#090e1c] p-3 lg:col-span-5">
                 <img
-                  src={activeMinimap.imageUrl}
+                  src={withApiBase(activeMinimap.imageUrl)}
                   alt={`2D Tactical Minimap ${activeMinimap.engagementId}`}
                   className="aspect-square w-full max-w-[380px] rounded-lg border border-slate-800 object-contain shadow-xl"
                 />
@@ -1057,7 +1353,7 @@ export function MatchDetailView({
                         : "bg-rose-500/20 text-rose-300"
                     }`}
                   >
-                    Trade {activeMinimap.tradeRatio.toFixed(2)}x
+                    {t("common.trade")} {activeMinimap.tradeRatio.toFixed(2)}x
                   </span>
                 </div>
               </div>
@@ -1076,7 +1372,7 @@ export function MatchDetailView({
                   <div className="flex items-center justify-between gap-2">
                     <span className="inline-flex items-center gap-1.5 rounded-full bg-indigo-500/15 px-2.5 py-0.5 text-[11px] font-bold text-indigo-300">
                       <Sparkles className="h-3.5 w-3.5" />
-                      Gemini Vision Positioning Critique
+                      {t("match.visionCritiqueBadge")}
                     </span>
                     <span className="font-mono-tabular text-xs font-bold text-slate-400">
                       {matchedCritique.engagement_id} @ {formatMmSs(matchedCritique.timestamp_sec)}
@@ -1180,7 +1476,7 @@ export function MatchDetailView({
                 </li>
                 <li>
                   {isVi
-                    ? "Kéo tới đúng mốc giây (chuẩn Faster 22.4 loops/s — khớp 100% đồng hồ game) và nhấn phím D / N để bật bảng Production & Units."
+                    ? "Kéo tới đúng mốc giây (chuẩn Faster 22.4 loops/s — khớp 100% đồng hồ game) và nhấn phím D / U để bật bảng Production & Units."
                     : "Scrub to the exact mm:ss timestamp (Faster 22.4 loops/s — 100% matched) and press D / U for Production & Units tabs."}
                 </li>
               </ol>
@@ -1216,7 +1512,7 @@ export function MatchDetailView({
                         {note.authorType === "coach" ? `Coach · ${note.authorName}` : note.authorName}
                       </span>
                     </div>
-                    {!detail.isDemo && user && note.authorType !== "ai" && (
+                    {!detail.isDemo && !readOnlyShare && user && note.authorType !== "ai" && (
                       <button
                         type="button"
                         onClick={() => void handleDeleteNote(note.id)}
@@ -1303,9 +1599,7 @@ export function MatchDetailView({
       {showShareModal && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4 backdrop-blur-sm">
           <div className="w-full max-w-md rounded-2xl border border-slate-800 bg-[#111827] p-6 shadow-2xl">
-            <h3 className="text-lg font-bold text-white">
-              {isVi ? "Chia sẻ Báo cáo Mổ băng TZP.GG" : "Share TZP.GG Replay Report"}
-            </h3>
+            <h3 className="text-lg font-bold text-white">{t("share.title")}</h3>
             <p className="mt-1 text-xs text-slate-400">
               {isVi
                 ? "Mỗi người chơi có link chia sẻ và quyền riêng tư độc lập — không ảnh hưởng đối thủ cùng trận."
@@ -1325,7 +1619,7 @@ export function MatchDetailView({
                 className="inline-flex items-center gap-1 rounded-lg bg-sky-500 px-3 py-1.5 text-xs font-bold text-slate-950 hover:bg-sky-400"
               >
                 {copiedLink ? <Check className="h-3.5 w-3.5" /> : <Copy className="h-3.5 w-3.5" />}
-                {copiedLink ? (isVi ? "Đã chép" : "Copied") : isVi ? "Copy" : "Copy"}
+                {copiedLink ? (isVi ? "Đã chép" : "Copied") : t("common.copy")}
               </button>
             </div>
 
@@ -1346,7 +1640,7 @@ export function MatchDetailView({
                           : "border-slate-700 bg-slate-900 text-slate-400"
                       }`}
                     >
-                      {vis}
+                      {t(SHARE_VISIBILITY_KEYS[vis])}
                     </button>
                   ))}
                 </div>

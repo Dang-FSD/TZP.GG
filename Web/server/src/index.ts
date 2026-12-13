@@ -1,4 +1,5 @@
 import http from "node:http";
+import zlib from "node:zlib";
 import cors from "cors";
 import express from "express";
 import { connectDatabase, isDbConnected } from "./config/db.js";
@@ -12,7 +13,7 @@ import { checkParserHealth, wakeParserServiceNonBlocking } from "./modules/repla
 import { replayRouter } from "./modules/replays/replayRoutes.js";
 import { scoutingRouter } from "./modules/scouting/scoutingRoutes.js";
 import { initSocketGateway } from "./realtime/socket.js";
-import { storageAdapter } from "./storage/storageAdapter.js";
+import { sanitizeFilename, storageAdapter } from "./storage/storageAdapter.js";
 
 const app = express();
 const httpServer = http.createServer(app);
@@ -70,7 +71,7 @@ app.get("/api/v1/storage/local/download", async (req, res) => {
   const key = String(req.query.key || "");
   const expires = String(req.query.expires || "");
   const sig = String(req.query.sig || "");
-  const filename = String(req.query.filename || "match.SC2Replay");
+  const filename = sanitizeFilename(String(req.query.filename || ""));
   if (!key || !storageAdapter.verifyLocalSignature(key, expires, sig)) {
     res.status(403).json({ error: "INVALID_DOWNLOAD_SIGNATURE" });
     return;
@@ -80,12 +81,61 @@ app.get("/api/v1/storage/local/download", async (req, res) => {
     res.setHeader("Content-Type", "application/octet-stream");
     res.setHeader("Content-Disposition", `attachment; filename="${filename}"`);
     res.send(data);
-  } catch {
+  } catch (err) {
+    console.warn(
+      "[TZP.GG Storage] Local download failed for key:",
+      key,
+      err instanceof Error ? err.message : err,
+    );
     res.status(404).json({ error: "FILE_NOT_FOUND" });
   }
 });
 
 app.use(express.json({ limit: "2mb" }));
+
+/** Lightweight zero-dependency Gzip compression for JSON API responses >= 1 KB. */
+app.use((req, res, next) => {
+  const acceptEncoding = String(req.headers["accept-encoding"] || "");
+  if (!acceptEncoding.includes("gzip")) {
+    next();
+    return;
+  }
+  const origJson = res.json.bind(res);
+  res.json = ((body: unknown) => {
+    const serialized = JSON.stringify(body);
+    if (!serialized || serialized.length < 1024) {
+      return origJson(body);
+    }
+    // Compress asynchronously (zlib stream) so the event loop is never blocked
+    void (async () => {
+      try {
+        const gzip = zlib.createGzip();
+        const chunks: Buffer[] = [];
+        await new Promise<void>((resolve, reject) => {
+          gzip.on("data", (chunk: Buffer) => chunks.push(chunk));
+          gzip.on("error", reject);
+          gzip.on("end", () => resolve());
+          gzip.end(serialized);
+        });
+        const compressed = Buffer.concat(chunks);
+        res.setHeader("Content-Type", "application/json; charset=utf-8");
+        res.setHeader("Content-Encoding", "gzip");
+        res.setHeader("Vary", "Accept-Encoding");
+        res.setHeader("Content-Length", String(compressed.length));
+        res.send(compressed);
+      } catch (err) {
+        // Compression failed -> fall back to the uncompressed JSON response
+        console.warn(
+          "[TZP.GG HTTP] Gzip compression failed, falling back to plain JSON:",
+          err instanceof Error ? err.message : err,
+        );
+        origJson(body);
+      }
+    })();
+    return res;
+  }) as typeof res.json;
+  next();
+});
 
 /**
  * Dual Cold-Start Wake-up endpoint:

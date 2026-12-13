@@ -46,9 +46,55 @@ export const ArchetypeCategorySchema = z.enum([
   "timing_attack",
   "all_in",
   "cheese",
+  "reactive_defense",
   "unclassified",
 ]);
 export type ArchetypeCategory = z.infer<typeof ArchetypeCategorySchema>;
+
+/** SC2-B09: parser metrics are either read exactly from the replay or estimated. */
+export const MetricConfidenceSchema = z.enum(["exact", "estimated"]);
+export type MetricConfidence = z.infer<typeof MetricConfidenceSchema>;
+
+/** SC2-M20: early gas float / mineral-gas imbalance (02:00-07:00 window). */
+export const EarlyGasFloatMetricsSchema = z.object({
+  avg_unspent_gas: z.number().default(0),
+  imbalance_sec: z.number().int().default(0),
+  peak_unspent_gas: z.number().int().default(0),
+  sample_count: z.number().int().default(0),
+});
+export type EarlyGasFloatMetricsDTO = z.infer<typeof EarlyGasFloatMetricsSchema>;
+
+/** SC2-M11 & SC2-B10: opponent harass economic damage plus defense-breach flag. */
+export const HarassDamageSummarySchema = z.object({
+  workers_killed_by_opp_before_5m: z.number().int().default(0),
+  workers_killed_by_opp_6_to_12m: z.number().int().default(0),
+  effective_workers_produced_5m: z.number().int().nullable().optional(),
+  townhalls_destroyed_by_opp: z.number().int().default(0),
+  tech_structures_destroyed_by_opp: z.number().int().default(0),
+  harass_defense_breach: z.boolean().default(false),
+});
+export type HarassDamageSummaryDTO = z.infer<typeof HarassDamageSummarySchema>;
+
+/** Structural fault codes emitted by the parser (the original five). */
+export const ParserFaultTypeSchema = z.enum([
+  "EARLY_SUPPLY_BLOCK",
+  "WORKER_IDLE_GAP",
+  "RESOURCE_FLOAT_SPIKE",
+  "LATE_EXPANSION",
+  "MACRO_MECHANIC_DROP",
+]);
+export type ParserFaultType = z.infer<typeof ParserFaultTypeSchema>;
+
+/** Parser fault types plus the SC2-B10 harass-defense breach code. */
+export const FaultTypeSchema = z.enum([
+  "EARLY_SUPPLY_BLOCK",
+  "WORKER_IDLE_GAP",
+  "RESOURCE_FLOAT_SPIKE",
+  "LATE_EXPANSION",
+  "MACRO_MECHANIC_DROP",
+  "HARASS_DEFENSE_BREACH",
+]);
+export type FaultType = z.infer<typeof FaultTypeSchema>;
 
 export const KeyStrengthSchema = z.object({
   title: z.string(),
@@ -159,8 +205,26 @@ export const EstimatedPerformanceRankSchema = z.object({
   micro_rank: RankEstimateSchema.optional(),
   one_sided_match: z.boolean().optional(),
   one_sided_reason: z.string().nullable().optional(),
+  one_sided_reason_vi: z.string().nullable().optional(),
+  one_sided_reason_en: z.string().nullable().optional(),
 });
 export type EstimatedPerformanceRankDTO = z.infer<typeof EstimatedPerformanceRankSchema>;
+
+/** Stable, language-neutral post-game badge codes (labels are resolved client-side). */
+export const MatchBadgeCodeSchema = z.enum([
+  "CLEAN_SUPPLY",
+  "WORKER_ENGINE",
+  "ZERO_FLOAT",
+  "TRADE_MASTER",
+  "DRILL_PASSED",
+]);
+export type MatchBadgeCode = z.infer<typeof MatchBadgeCodeSchema>;
+
+export const MatchBadgeSchema = z.object({
+  code: MatchBadgeCodeSchema,
+  value: z.number().default(0),
+});
+export type MatchBadgeDTO = z.infer<typeof MatchBadgeSchema>;
 
 export const MetricDeltaSchema = z.object({
   actual: z.number(),
@@ -172,13 +236,7 @@ export type MetricDeltaDTO = z.infer<typeof MetricDeltaSchema>;
 
 export const RootFaultSchema = z.object({
   fault_id: z.string(),
-  fault_type: z.enum([
-    "EARLY_SUPPLY_BLOCK",
-    "WORKER_IDLE_GAP",
-    "RESOURCE_FLOAT_SPIKE",
-    "LATE_EXPANSION",
-    "MACRO_MECHANIC_DROP",
-  ]),
+  fault_type: FaultTypeSchema,
   start_sec: z.number().int().min(0),
   end_sec: z.number().int().min(0),
   duration_sec: z.number().int().min(0),
@@ -199,6 +257,8 @@ export const MajorEngagementSchema = z.object({
   trade_ratio: z.number(),
   key_units_lost: z.record(z.number().int()).default({}),
   location_hint: z.string(),
+  location_hint_label: z.string().nullable().optional(),
+  is_multi_prong: z.boolean().optional(),
 });
 export type MajorEngagementDTO = z.infer<typeof MajorEngagementSchema>;
 
@@ -233,6 +293,8 @@ export const DeterministicSummarySchema = z.object({
     archetype_category: ArchetypeCategorySchema,
     confidence: z.number().min(0).max(1),
     opponent_archetype: z.string(),
+    opponent_archetype_category: ArchetypeCategorySchema.optional(),
+    is_proxy_detected: z.boolean().optional(),
     detection_reasons: z.array(z.string()),
     early_build_order: z.array(
       z.object({
@@ -250,8 +312,21 @@ export const DeterministicSummarySchema = z.object({
   layer3_snowball_analysis: z.object({
     earliest_root_faults: z.array(RootFaultSchema),
     major_engagements: z.array(MajorEngagementSchema),
+    harass_defense_breach: z.boolean().optional(),
+    diagnostic_flags: z.array(z.string()).optional(),
+    coaching_directive: z.string().nullable().optional(),
   }),
   estimated_performance_rank: EstimatedPerformanceRankSchema.optional(),
   positive_highlights: z.array(PositiveHighlightSchema).default([]),
+  // Optional for legacy cached summaries and server constructors; parser-service
+  // always emits `[]` when no badge was earned.
+  badges: z.array(MatchBadgeSchema).optional(),
+  // P0-A / P0-B telemetry additions. Every field stays optional so legacy stored
+  // summaries and every existing server/client constructor keep compiling.
+  early_gas_float: EarlyGasFloatMetricsSchema.nullable().optional(),
+  metric_confidence: z.record(MetricConfidenceSchema).optional(),
+  harass_damage: HarassDamageSummarySchema.nullable().optional(),
+  upgrade_timings: z.record(z.number().int()).optional(),
+  expansion_timings: z.record(z.number().int()).optional(),
 });
 export type DeterministicSummaryDTO = z.infer<typeof DeterministicSummarySchema>;

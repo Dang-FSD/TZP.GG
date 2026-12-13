@@ -1,6 +1,7 @@
 import { useEffect, useRef } from "react";
 import * as echarts from "echarts";
 import type { Locale, TrendPointDTO } from "@tzp/shared-types";
+import { translate } from "../../i18n";
 
 interface ProfileTrendChartProps {
   series: TrendPointDTO[];
@@ -13,6 +14,16 @@ function safeNum(val: unknown, fallback = 0): number {
   return Number.isFinite(n) ? n : fallback;
 }
 
+/** Tooltip formatters render HTML, so every dynamic value must be escaped (CLI-U03). */
+function escapeHtml(value: unknown): string {
+  return String(value ?? "")
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&#39;");
+}
+
 export function ProfileTrendChart({
   series,
   locale,
@@ -21,6 +32,11 @@ export function ProfileTrendChart({
   const containerRef = useRef<HTMLDivElement | null>(null);
   const chartRef = useRef<echarts.ECharts | null>(null);
   const isVi = locale === "vi";
+
+  // Keep the latest callback without putting it in the chart effect deps:
+  // an inline parent handler must not trigger setOption/animation resets.
+  const onSelectMatchRef = useRef(onSelectMatch);
+  onSelectMatchRef.current = onSelectMatch;
 
   // Dispose chart cleanly on unmount or when switching to empty state
   useEffect(() => {
@@ -84,11 +100,11 @@ export function ProfileTrendChart({
                 ? `<span style="color:#34d399;font-weight:700">WIN</span>`
                 : `<span style="color:#fb7185;font-weight:700">LOSS</span>`;
             return [
-              `<div style="font-weight:700;margin-bottom:4px">${pt.mapName} (${pt.matchup}) · ${resBadge}</div>`,
-              `<div>Overall: <b style="color:#38bdf8">${pt.overallScore}/100</b></div>`,
-              `<div>Macro: <b style="color:#34d399">${pt.macroScore}/100</b></div>`,
-              `<div>Micro: <b style="color:#c084fc">${pt.microScore}/100</b></div>`,
-              `<div>SQ: <b style="color:#fbbf24">${pt.sq}</b> · APM: <b>${Math.round(pt.apm)}</b></div>`,
+              `<div style="font-weight:700;margin-bottom:4px">${escapeHtml(pt.mapName)} (${escapeHtml(pt.matchup)}) · ${resBadge}</div>`,
+              `<div>Overall: <b style="color:#38bdf8">${escapeHtml(pt.overallScore)}/100</b></div>`,
+              `<div>Macro: <b style="color:#34d399">${escapeHtml(pt.macroScore)}/100</b></div>`,
+              `<div>Micro: <b style="color:#c084fc">${escapeHtml(pt.microScore)}/100</b></div>`,
+              `<div>SQ: <b style="color:#fbbf24">${escapeHtml(pt.sq)}</b> · APM: <b>${escapeHtml(Math.round(pt.apm))}</b></div>`,
             ].join("");
           },
         },
@@ -126,7 +142,7 @@ export function ProfileTrendChart({
             data: sanitized.map((pt) => pt.overallScore),
           },
           {
-            name: "Macro Score",
+            name: translate(locale, "chart.macroScore"),
             type: "line",
             smooth: true,
             symbol: "circle",
@@ -163,12 +179,10 @@ export function ProfileTrendChart({
     chart.resize();
 
     chart.off("click");
-    if (onSelectMatch) {
-      chart.on("click", (ev) => {
-        const pt = sanitized[ev.dataIndex];
-        if (pt) onSelectMatch(pt.userMatchId);
-      });
-    }
+    chart.on("click", (ev) => {
+      const pt = sanitized[ev.dataIndex];
+      if (pt) onSelectMatchRef.current?.(pt.userMatchId);
+    });
 
     // Robust ResizeObserver for Electron desktop window resize & tab transitions
     const onWindowResize = () => chart?.resize();
@@ -188,7 +202,7 @@ export function ProfileTrendChart({
       window.removeEventListener("resize", onWindowResize);
       ro?.disconnect();
     };
-  }, [series, isVi, onSelectMatch]);
+  }, [series, isVi]);
 
   if (series.length === 0) {
     return (

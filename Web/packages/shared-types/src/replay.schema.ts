@@ -61,6 +61,7 @@ export type ParseStatus = z.infer<typeof ParseStatusSchema>;
 
 export const AnalysisStatusSchema = z.enum([
   "QUEUED",
+  "PARSED_READY",
   "AI_ANALYZING",
   "COMPLETED",
   "FAILED",
@@ -85,7 +86,12 @@ export const MatchSchema = z.object({
     gameType: z.enum(["1v1", "custom"]).default("1v1"),
     region: z.string().default("US"),
   }),
-  players: z.array(MatchPlayerSchema).length(2),
+  // Zero players while parsing/queued; exactly two once the replay is parsed.
+  players: z
+    .array(MatchPlayerSchema)
+    .refine((players) => players.length === 0 || players.length === 2, {
+      message: "players must contain either 0 or 2 entries",
+    }),
   telemetrySeries: TelemetrySeriesSchema,
   createdAt: z.string(),
 });
@@ -207,6 +213,10 @@ export const MatchDetailResponseSchema = z.object({
   notes: z.array(CoachNoteSchema),
   isDemo: z.boolean().default(false),
   needsReanalysis: z.boolean().default(false),
+  // Background pipeline / localization state. Optional for backward compatibility.
+  processing: z.boolean().optional(),
+  localizing: z.boolean().optional(),
+  localeFallback: z.boolean().optional(),
 });
 export type MatchDetailResponseDTO = z.infer<typeof MatchDetailResponseSchema>;
 

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
 import {
   CheckCircle2,
@@ -12,10 +12,12 @@ import {
 } from "lucide-react";
 import type {
   AnalysisProgressPayload,
+  AnalysisTelemetryReadyPayload,
   DrillTrackerDTO,
   MatchListItemDTO,
 } from "@tzp/shared-types";
 import { useAuth } from "../app/AuthContext";
+import { localizeMatchStatus, localizeResult, useI18n } from "../i18n";
 import { api } from "../lib/api";
 import {
   formatDrillMetricTarget,
@@ -25,11 +27,12 @@ import {
   sha256File,
 } from "../lib/format";
 import { getSocket } from "../lib/socket";
+import { getSwrCache, setSwrCache } from "../lib/swrCache";
 
 export function HomePage() {
   const { user, locale, loginAsGuest, dbConnected, storageMode } = useAuth();
+  const { isVi, t } = useI18n();
   const navigate = useNavigate();
-  const isVi = locale === "vi";
 
   const [dragActive, setDragActive] = useState(false);
   const [guestPromptName, setGuestPromptName] = useState("");
@@ -47,32 +50,76 @@ export function HomePage() {
     error: null,
   });
 
-  const [matches, setMatches] = useState<MatchListItemDTO[]>([]);
-  const [drill, setDrill] = useState<DrillTrackerDTO | null>(null);
+  const listCacheKey = user ? `upload_list:${user.userId}:${locale}` : null;
+  const drillCacheKey = user ? `active_drill:${user.userId}:${locale}` : null;
+
+  // Only the match started from THIS page may auto-navigate. Background jobs
+  // (Desktop watcher / agent batch scan) finish with a toast instead.
+  const trackedMatchIdRef = useRef<string | null>(null);
+  const [backgroundToast, setBackgroundToast] = useState<string | null>(null);
+  const backgroundToastTimerRef = useRef<number | null>(null);
+
+  const [matches, setMatches] = useState<MatchListItemDTO[]>(
+    () => (listCacheKey ? getSwrCache<MatchListItemDTO[]>(listCacheKey) : null) ?? [],
+  );
+  const [drill, setDrill] = useState<DrillTrackerDTO | null>(
+    () => (drillCacheKey ? getSwrCache<DrillTrackerDTO | null>(drillCacheKey) : null),
+  );
 
   const loadDashboard = useCallback(async () => {
-    if (!user) {
+    if (!user || !listCacheKey || !drillCacheKey) {
       setMatches([]);
       setDrill(null);
       return;
     }
+    // Instant SWR hydration on tab switch
+    const cachedMatches = getSwrCache<MatchListItemDTO[]>(listCacheKey);
+    if (cachedMatches) setMatches(cachedMatches);
+    const cachedDrill = getSwrCache<DrillTrackerDTO | null>(drillCacheKey);
+    if (cachedDrill !== null) setDrill(cachedDrill);
+
     try {
       const [listRes, drillRes] = await Promise.all([api.listReplays(), api.getActiveDrill()]);
       setMatches(listRes.items);
       setDrill(drillRes.drill);
+      setSwrCache(listCacheKey, listRes.items);
+      setSwrCache(drillCacheKey, drillRes.drill);
     } catch {
       // Ignore if DB unavailable in demo-only mode
     }
-  }, [user]);
+  }, [user, listCacheKey, drillCacheKey]);
 
   useEffect(() => {
     loadDashboard();
   }, [loadDashboard]);
 
   useEffect(() => {
+    return () => {
+      if (backgroundToastTimerRef.current !== null) {
+        window.clearTimeout(backgroundToastTimerRef.current);
+        backgroundToastTimerRef.current = null;
+      }
+    };
+  }, []);
+
+  useEffect(() => {
     const socket = getSocket();
 
+    const isTracked = (userMatchId: string) => trackedMatchIdRef.current === userMatchId;
+
+    const showBackgroundToast = (message: string) => {
+      setBackgroundToast(message);
+      if (backgroundToastTimerRef.current !== null) {
+        window.clearTimeout(backgroundToastTimerRef.current);
+      }
+      backgroundToastTimerRef.current = window.setTimeout(() => {
+        setBackgroundToast(null);
+        backgroundToastTimerRef.current = null;
+      }, 6000);
+    };
+
     const onProgress = (payload: AnalysisProgressPayload) => {
+      if (!isTracked(payload.userMatchId)) return;
       setUploadState((prev) => ({
         ...prev,
         busy: true,
@@ -83,7 +130,31 @@ export function HomePage() {
       }));
     };
 
+    const onTelemetryReady = (payload: AnalysisTelemetryReadyPayload) => {
+      loadDashboard();
+      if (!isTracked(payload.userMatchId)) return;
+      setUploadState({
+        busy: false,
+        step: "PARSED_READY",
+        progressPct: 75,
+        message: isVi
+          ? "Đã có chỉ số & 3 Huy hiệu Rank! Đang mở ngay..."
+          : "Ranks & charts ready! Opening report now...",
+        error: null,
+      });
+      navigate(`/matches/${payload.userMatchId}`);
+    };
+
     const onCompleted = (payload: { userMatchId: string }) => {
+      loadDashboard();
+      if (!isTracked(payload.userMatchId)) {
+        showBackgroundToast(
+          isVi
+            ? "Đã phân tích xong 1 trận nền — xem trong lịch sử bên dưới."
+            : "A background replay finished — find it in your history below.",
+        );
+        return;
+      }
       setUploadState({
         busy: false,
         step: "COMPLETED",
@@ -91,11 +162,11 @@ export function HomePage() {
         message: isVi ? "Hoàn tất mổ băng! Đang mở báo cáo..." : "Analysis complete! Opening report...",
         error: null,
       });
-      loadDashboard();
       navigate(`/matches/${payload.userMatchId}`);
     };
 
-    const onFailed = (payload: { userMessage: string }) => {
+    const onFailed = (payload: { userMatchId?: string; userMessage: string }) => {
+      if (payload.userMatchId && !isTracked(payload.userMatchId)) return;
       setUploadState({
         busy: false,
         step: "FAILED",
@@ -106,11 +177,13 @@ export function HomePage() {
     };
 
     socket.on("analysis:progress", onProgress);
+    socket.on("analysis:telemetry_ready", onTelemetryReady);
     socket.on("analysis:completed", onCompleted);
     socket.on("analysis:failed", onFailed);
 
     return () => {
       socket.off("analysis:progress", onProgress);
+      socket.off("analysis:telemetry_ready", onTelemetryReady);
       socket.off("analysis:completed", onCompleted);
       socket.off("analysis:failed", onFailed);
     };
@@ -187,6 +260,7 @@ export function HomePage() {
         await api.uploadBinaryToUrl(init.uploadUrl, file);
       }
 
+      trackedMatchIdRef.current = init.userMatchId;
       const socket = getSocket();
       socket.emit("room:join_match", init.userMatchId);
 
@@ -269,7 +343,13 @@ export function HomePage() {
                 ? isVi
                   ? "Chế độ Demo (Chưa bật MongoDB)"
                   : "Demo Mode (MongoDB offline)"
-                : `Storage: ${storageMode ?? "..."}`}
+                : `${t("home.storageLabel")} ${
+                    storageMode === "local"
+                      ? t("home.storageLocal")
+                      : storageMode === "r2"
+                        ? t("home.storageR2")
+                        : (storageMode ?? "...")
+                  }`}
             </span>
           </div>
 
@@ -381,7 +461,7 @@ export function HomePage() {
           <div className="mb-3 flex items-center justify-between">
             <h2 className="flex items-center gap-2 text-base font-bold text-white">
               <Target className="h-5 w-5 text-emerald-400" />
-              {isVi ? "Next 3 Games Drill Tracker" : "Next 3 Games Drill Tracker"}
+              {t("home.drillTrackerTitle")}
             </h2>
             {drill && (
               <span className="rounded-full bg-emerald-500/15 px-2.5 py-0.5 font-mono-tabular text-xs font-bold text-emerald-300">
@@ -418,7 +498,7 @@ export function HomePage() {
                       }`}
                     >
                       <div className="text-[10px] font-bold text-slate-400 uppercase">
-                        Game {idx + 1}
+                        {t("home.gameSlot", { n: idx + 1 })}
                       </div>
                       {entry ? (
                         <>
@@ -458,7 +538,9 @@ export function HomePage() {
             <History className="h-5 w-5 text-sky-400" />
             {isVi ? "Lịch sử Mổ băng của bạn" : "Your Analyzed Replays"}
           </h2>
-          <span className="text-xs text-slate-400">{matches.length} matches</span>
+          <span className="text-xs text-slate-400">
+            {matches.length} {t("common.games")}
+          </span>
         </div>
 
         {matches.length === 0 ? (
@@ -486,12 +568,12 @@ export function HomePage() {
             <table className="w-full text-left text-sm">
               <thead>
                 <tr className="border-b border-slate-800 text-xs tracking-wider text-slate-400 uppercase">
-                  <th className="py-2.5 pr-4">{isVi ? "Kết quả" : "Result"}</th>
-                  <th className="py-2.5 pr-4">Matchup &amp; Map</th>
+                  <th className="py-2.5 pr-4">{t("upload.result")}</th>
+                  <th className="py-2.5 pr-4">{t("upload.matchupMap")}</th>
                   <th className="py-2.5 pr-4">Archetype</th>
                   <th className="py-2.5 pr-4">SQ / APM</th>
                   <th className="py-2.5 pr-4">{isVi ? "Thời lượng" : "Duration"}</th>
-                  <th className="py-2.5 text-right">AI Grade</th>
+                  <th className="py-2.5 text-right">{t("upload.aiGrade")}</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-800/70">
@@ -509,7 +591,7 @@ export function HomePage() {
                             : "bg-rose-500/20 text-rose-300"
                         }`}
                       >
-                        {m.result}
+                        {localizeResult(m.result, locale)}
                       </span>
                     </td>
                     <td className="py-3 pr-4">
@@ -538,7 +620,9 @@ export function HomePage() {
                           {m.overallGrade}
                         </span>
                       ) : (
-                        <span className="text-xs text-slate-500">{m.status}</span>
+                        <span className="text-xs font-semibold text-slate-400">
+                          {localizeMatchStatus(m.status, locale)}
+                        </span>
                       )}
                     </td>
                   </tr>
@@ -548,6 +632,24 @@ export function HomePage() {
           </div>
         )}
       </section>
+
+      {backgroundToast && (
+        <div
+          role="status"
+          className="fixed right-5 bottom-5 z-50 flex max-w-sm items-start gap-2.5 rounded-xl border border-emerald-500/40 bg-emerald-950/95 px-4 py-3 text-xs font-semibold text-emerald-100 shadow-2xl backdrop-blur"
+        >
+          <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0 text-emerald-300" />
+          <span className="flex-1 leading-relaxed">{backgroundToast}</span>
+          <button
+            type="button"
+            onClick={() => setBackgroundToast(null)}
+            className="shrink-0 rounded px-1 text-emerald-300 hover:text-white"
+            aria-label={isVi ? "Đóng thông báo" : "Dismiss notification"}
+          >
+            ×
+          </button>
+        </div>
+      )}
     </div>
   );
 }

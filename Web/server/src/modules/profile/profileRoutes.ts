@@ -21,8 +21,9 @@ profileRouter.get("/stats", requireAuth, async (req, res) => {
   const range = Number.isFinite(rangeRaw) ? rangeRaw : 20;
   const race = String(req.query.race ?? "ALL");
   const region = String(req.query.region ?? "ALL");
+  const locale = req.query.locale === "vi" || req.query.locale === "en" ? req.query.locale : undefined;
 
-  const stats = await computeUserProfileStats(req.user.userId, { range, race, region });
+  const stats = await computeUserProfileStats(req.user.userId, { range, race, region, locale });
   if (!stats) {
     res.status(404).json({ error: "USER_NOT_FOUND" });
     return;
@@ -33,11 +34,12 @@ profileRouter.get("/stats", requireAuth, async (req, res) => {
 async function handleProfileSync(
   userId: string,
   body: Record<string, unknown> | undefined,
+  locale?: "vi" | "en",
 ) {
   const characterName =
     typeof body?.characterName === "string" ? body.characterName : undefined;
   const region = typeof body?.region === "string" ? body.region : undefined;
-  return syncFullUserProfile(userId, { characterName, region });
+  return syncFullUserProfile(userId, { characterName, region, locale });
 }
 
 /**
@@ -52,7 +54,8 @@ profileRouter.post("/sync", requireAuth, async (req, res) => {
     return;
   }
 
-  const result = await handleProfileSync(req.user.userId, req.body);
+  const locale = req.query.locale === "vi" || req.query.locale === "en" ? req.query.locale : undefined;
+  const result = await handleProfileSync(req.user.userId, req.body, locale);
   if (!result) {
     res.status(404).json({ error: "USER_NOT_FOUND" });
     return;
@@ -67,7 +70,8 @@ profileRouter.post("/sync-sc2pulse", requireAuth, async (req, res) => {
     return;
   }
 
-  const result = await handleProfileSync(req.user.userId, req.body);
+  const locale = req.query.locale === "vi" || req.query.locale === "en" ? req.query.locale : undefined;
+  const result = await handleProfileSync(req.user.userId, req.body, locale);
   if (!result) {
     res.status(404).json({ error: "USER_NOT_FOUND" });
     return;

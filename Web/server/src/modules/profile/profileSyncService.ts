@@ -4,7 +4,7 @@ import { ANALYSIS_SCHEMA_VERSION, type Race } from "@tzp/shared-types";
 import { isDbConnected } from "../../config/db.js";
 import { env, hasBnetOAuthConfig } from "../../config/env.js";
 import { CoachNoteModel } from "../../models/CoachNote.js";
-import { MatchModel } from "../../models/Match.js";
+import { MatchModel, type IMatch } from "../../models/Match.js";
 import { ReplayAnalysisModel } from "../../models/ReplayAnalysis.js";
 import {
   UserModel,
@@ -13,10 +13,10 @@ import {
   type ISc2Profile,
   type IUser,
 } from "../../models/User.js";
-import { UserMatchModel } from "../../models/UserMatch.js";
+import { UserMatchModel, type IUserMatch } from "../../models/UserMatch.js";
 import { emitProfileStatsUpdated } from "../../realtime/socket.js";
 import { enqueueReplayProcessing } from "../replays/analysisWorker.js";
-import { searchSc2PulseCharacters } from "../scouting/scoutingService.js";
+import { getSc2PulseCharacterCommon, searchSc2PulseCharacters } from "../scouting/scoutingService.js";
 import { computeUserProfileStats } from "./profileStatsService.js";
 
 /**
@@ -33,6 +33,26 @@ export function normalizeSc2Name(raw: string | null | undefined): string {
   return s.trim().toLowerCase();
 }
 
+/**
+ * SRV-C02: resolve the provenance of a stored `profileId`.
+ * Legacy records had no `idSource`; when `profileId === sc2PulseCharId`
+ * the ID came from SC2 Pulse and must never be sent to the Blizzard API.
+ */
+export function resolveProfileIdSource(
+  profile: Pick<ISc2Profile, "profileId" | "sc2PulseCharId" | "idSource">,
+): "blizzard" | "sc2pulse" {
+  if (profile.idSource === "blizzard" || profile.idSource === "sc2pulse") {
+    return profile.idSource;
+  }
+  if (
+    profile.sc2PulseCharId !== undefined &&
+    String(profile.sc2PulseCharId) === String(profile.profileId)
+  ) {
+    return "sc2pulse";
+  }
+  return "blizzard";
+}
+
 function regionCodeToId(region: string): number {
   switch (region.toUpperCase()) {
     case "EU":
@@ -44,6 +64,79 @@ function regionCodeToId(region: string): number {
     default:
       return 1;
   }
+}
+
+function escapeRegex(s: string): string {
+  return s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
+/**
+ * Translate internal (Vietnamese) warning messages into the requested locale
+ * so `warnings` is always bilingual with respect to the request locale.
+ */
+export function translateWarning(msg: string, locale: "vi" | "en"): string {
+  if (locale !== "en") return msg;
+  if (msg.includes("Chưa cấu hình BNET_CLIENT_ID / BNET_CLIENT_SECRET")) {
+    return "BNET_CLIENT_ID / BNET_CLIENT_SECRET are not configured to call the Blizzard Match History API.";
+  }
+  if (msg.includes("Chưa có SC2 Profile ID chính thức từ Battle.net")) {
+    return "No official SC2 Profile ID from Battle.net yet (sign in with Battle.net to pull Ladder match history).";
+  }
+  if (msg.includes("Blizzard API không trả về trận đấu gần đây nào")) {
+    return "The Blizzard API returned no recent matches for the current SC2 Profiles.";
+  }
+  return msg
+    .replace(
+      /^Không kết nối được Blizzard OAuth API:\s*/,
+      "Could not connect to the Blizzard OAuth API: ",
+    )
+    .replace(
+      /^Không quét được danh sách server Battle.net(\s*\([^)]*\))?:\s*/,
+      "Could not scan the Battle.net server list$1: ",
+    )
+    .replace(
+      /^(Blizzard \/sc2\/player\/:id\s*\([^)]*\))\s*trả về HTTP\s*/,
+      "$1 returned HTTP ",
+    )
+    .replace(/^(Blizzard Match History\s*\([^)]*\))\s*trả về HTTP\s*/, "$1 returned HTTP ")
+    .replace(/^Lỗi đọc Ladder Summary(\s*\([^)]*\))?:\s*/, "Error reading the Ladder Summary API$1: ")
+    .replace(/^Lỗi đọc ladder\s*/, "Error reading ladder ")
+    .replace(
+      /^Lỗi truy cập SC2 Pulse cho profile\s*/,
+      "Error accessing SC2 Pulse for profile ",
+    )
+    .replace(
+      /^Lỗi gọi Blizzard Match History(\s*\([^)]*\))?:\s*/,
+      "Error calling the Blizzard Match History API$1: ",
+    )
+    .replace(
+      /^SC2 Pulse không tìm thấy nhân vật\s+("[^"]*")(?:\s*tại khu vực\s+([A-Za-z]+))?\.?$/,
+      (_m, name: string, region?: string) =>
+        `SC2 Pulse did not find character ${name}${region ? ` in region ${region}` : ""}.`,
+    )
+    .replace(/^SC2 Pulse sync thất bại:\s*/, "SC2 Pulse sync failed: ");
+}
+
+/**
+ * Build a safe (escaped) regex that matches any of the normalized aliases exactly.
+ * Returns null when there are no aliases.
+ */
+function aliasExactRegex(aliases: Set<string>): RegExp | null {
+  if (aliases.size === 0) return null;
+  const pattern = Array.from(aliases).map(escapeRegex).join("|");
+  // Stored names may still carry a clan/tag prefix or `#1234` suffix; the
+  // normalized comparison after the query remains the source of truth.
+  return new RegExp(
+    `^(?:\\s*(?:\\[[^\\]]+\\]|<[^>]+>|&lt;[^&]+&gt;)\\s*)*(?:${pattern})(?:#[\\w-]+)?\\s*$`,
+    "i",
+  );
+}
+
+/** Build a safe (escaped) regex that matches names *containing* any alias. */
+function aliasContainsRegex(aliases: Set<string>): RegExp | null {
+  if (aliases.size === 0) return null;
+  const pattern = Array.from(aliases).map(escapeRegex).join("|");
+  return new RegExp(pattern, "i");
 }
 
 function normalizeDecision(raw: unknown): "Win" | "Loss" | "Tie" | "Unknown" {
@@ -106,10 +199,18 @@ export async function claimMatchesAndMergeGuest(userId: string): Promise<ClaimAn
   if (aliasNorms.size === 0) return result;
 
   // 1. Merge any legacy Guest/Dev accounts whose normalized character name matches
-  const candidateGuests = await UserModel.find({
-    _id: { $ne: user._id },
-    authProvider: "guest",
-  });
+  //    (query by normalized alias instead of loading every guest user)
+  const guestNameRegex = aliasExactRegex(aliasNorms);
+  const candidateGuests = guestNameRegex
+    ? await UserModel.find({
+        _id: { $ne: user._id },
+        authProvider: "guest",
+        $or: [
+          { sc2CharacterName: guestNameRegex },
+          { displayName: guestNameRegex },
+        ],
+      })
+    : await UserModel.find({ _id: { $ne: user._id }, authProvider: "guest" }).limit(50);
 
   const matchingGuests = candidateGuests.filter(
     (g) =>
@@ -203,20 +304,40 @@ export async function claimMatchesAndMergeGuest(userId: string): Promise<ClaimAn
     await UserModel.updateOne({ _id: user._id }, updateDoc);
   }
 
-  // 2. Scan ALL parsed `matches` in MongoDB and compare using normalized SC2 names
-  //    (strips `[CLAN]` tags & `#1234` discriminators, case-insensitive)
-  const parsedMatches = await MatchModel.find({ parseStatus: "PARSED" });
+  // 2. Scan parsed `matches` whose player name matches the normalized aliases
+  //    (query by name regex, then verify with normalized names; exclude heavy
+  //    telemetrySeries from the query to cut the network payload)
+  const matchNameRegex = aliasContainsRegex(aliasNorms);
+  let parsedMatches: IMatch[] = [];
+  if (matchNameRegex) {
+    parsedMatches = (await MatchModel.find({
+      parseStatus: "PARSED",
+      "players.name": { $regex: matchNameRegex },
+    })
+      .select("-telemetrySeries")
+      .lean()) as unknown as IMatch[];
+  }
   const preferredLocale = user.preferredLocale || "vi";
+
+  // Pre-fetch existing userMatches for the candidate matchIds (avoid N+1)
+  const candidateMatchIds = parsedMatches
+    .filter((m) => m.players.some((p) => aliasNorms.has(normalizeSc2Name(p.name))))
+    .map((m) => String(m._id));
+  const existingUserMatchByMatchId = new Map<string, IUserMatch>();
+  if (candidateMatchIds.length > 0) {
+    const existingUms = await UserMatchModel.find({
+      userId: user._id,
+      matchId: { $in: candidateMatchIds },
+    }).lean();
+    for (const um of existingUms) existingUserMatchByMatchId.set(String(um.matchId), um as unknown as IUserMatch);
+  }
 
   for (const match of parsedMatches) {
     const matchedPlayer = match.players.find((p) => aliasNorms.has(normalizeSc2Name(p.name)));
     if (!matchedPlayer) continue;
 
     const slot = matchedPlayer.slotId === 2 ? (2 as const) : (1 as const);
-    let userMatch = await UserMatchModel.findOne({
-      userId: user._id,
-      matchId: match._id,
-    });
+    let userMatch = existingUserMatchByMatchId.get(String(match._id));
 
     if (!userMatch) {
       userMatch = await UserMatchModel.create({
@@ -390,7 +511,12 @@ async function discoverAllBlizzardProfiles(
           signal: AbortSignal.timeout(6000),
         },
       );
-      if (!resp.ok) continue;
+      if (!resp.ok) {
+        warnings.push(
+          `Blizzard /sc2/player/:id (${host.toUpperCase()}) trả về HTTP ${resp.status}`,
+        );
+        continue;
+      }
       const raw = (await resp.json()) as Array<{
         name?: string;
         profileId?: string;
@@ -413,6 +539,7 @@ async function discoverAllBlizzardProfiles(
           mainRace: "Random",
           raceRanks: [],
           lastSyncedAt: new Date(),
+          idSource: "blizzard",
         });
       }
       // Blizzard /sc2/player/:id on any regional host already returns all regions for the account
@@ -461,7 +588,8 @@ async function enrichProfileRaceRanks(
   };
 
   // 1. Blizzard Ladder Summary API (1v1 entries per race)
-  if (accessToken && profile.profileId && /^\d+$/.test(profile.profileId)) {
+  //    Never call Blizzard with a SC2 Pulse character ID (SRV-C02).
+  if (accessToken && profile.profileId && resolveProfileIdSource(profile) !== "sc2pulse" && /^\d+$/.test(profile.profileId)) {
     const regionHost = profile.region.toLowerCase();
     const regionId = regionCodeToId(profile.region);
     const realmId = profile.realm || 1;
@@ -516,8 +644,13 @@ async function enrichProfileRaceRanks(
                   mmr = Math.round(myTeam.mmr);
                 }
               }
-            } catch {
-              // Non-fatal; SC2 Pulse fills MMR below
+            } catch (err) {
+              // Non-fatal; SC2 Pulse fills MMR below, but record the error in warnings
+              warnings.push(
+                `Lỗi đọc ladder ${profile.region}/${entry.ladderId}: ${
+                  err instanceof Error ? err.message : String(err)
+                }`,
+              );
             }
           }
 
@@ -557,59 +690,43 @@ async function enrichProfileRaceRanks(
     }
 
     if (pulseCharId) {
-      const commonResp = await fetch(
-        `${env.SC2_PULSE_BASE_URL}/character/${pulseCharId}/common?queue=LOTV_1V1`,
-        {
-          headers: { Accept: "application/json", "User-Agent": "TZP.GG/0.4 (SC2 Analytics)" },
-          signal: AbortSignal.timeout(7000),
-        },
-      );
-      if (commonResp.ok) {
-        const commonJson = (await commonResp.json()) as {
-          teams?: Array<{
-            rating?: number;
-            wins?: number;
-            losses?: number;
-            league?: { type?: number };
-            leagueType?: number;
-            tierType?: number;
-            members?: Array<{
-              raceGames?: Record<string, number>;
-            }>;
-          }>;
-        };
-        const seenPulseRaces = new Set<Race>();
-        // Sort newest season / most recently played first so older seasons never overwrite current MMR
-        const sortedTeams = [...(commonJson.teams ?? [])].sort((a, b) => {
-          const sA = Number((a as { season?: number }).season ?? 0);
-          const sB = Number((b as { season?: number }).season ?? 0);
-          return sB - sA;
-        });
-        for (const team of sortedTeams) {
-          const rg = team.members?.[0]?.raceGames ?? {};
-          const topRaceKey = Object.entries(rg).sort((a, b) => b[1] - a[1])[0]?.[0];
-          const race = normalizeRaceName(topRaceKey);
-          const rating = team.rating ? Math.round(team.rating) : undefined;
-          const league = pulseLeagueTypeToName(team.league?.type ?? team.leagueType, team.tierType);
-          if (seenPulseRaces.has(race)) {
-            // Only track historical peak MMR from older seasons
-            upsertRace({ race, peakMmr: rating });
-            continue;
-          }
-          seenPulseRaces.add(race);
-          upsertRace({
-            race,
-            mmr: rating,
-            peakMmr: rating,
-            league,
-            wins: Number(team.wins ?? 0),
-            losses: Number(team.losses ?? 0),
-          });
+      // SRV-R09: SC2 Pulse via scoutingService (shared token bucket + cache)
+      const common = await getSc2PulseCharacterCommon(pulseCharId, 7000);
+      const seenPulseRaces = new Set<Race>();
+      // Sort newest season / most recently played first so older seasons never overwrite current MMR
+      const sortedTeams = [...(common.teams ?? [])].sort((a, b) => {
+        const sA = Number((a as { season?: number }).season ?? 0);
+        const sB = Number((b as { season?: number }).season ?? 0);
+        return sB - sA;
+      });
+      for (const team of sortedTeams) {
+        const rg = team.members?.[0]?.raceGames ?? {};
+        const topRaceKey = Object.entries(rg).sort((a, b) => b[1] - a[1])[0]?.[0];
+        const race = normalizeRaceName(topRaceKey);
+        const rating = team.rating ? Math.round(team.rating) : undefined;
+        const league = pulseLeagueTypeToName(team.league?.type ?? team.leagueType, team.tierType);
+        if (seenPulseRaces.has(race)) {
+          // Only track historical peak MMR from older seasons
+          upsertRace({ race, peakMmr: rating });
+          continue;
         }
+        seenPulseRaces.add(race);
+        upsertRace({
+          race,
+          mmr: rating,
+          peakMmr: rating,
+          league,
+          wins: Number(team.wins ?? 0),
+          losses: Number(team.losses ?? 0),
+        });
       }
     }
-  } catch {
-    // SC2 Pulse enrichment is best-effort alongside Blizzard Ladder API
+  } catch (err) {
+    warnings.push(
+      `Lỗi truy cập SC2 Pulse cho profile ${profile.region}: ${
+        err instanceof Error ? err.message : String(err)
+      }`,
+    );
   }
 
   const raceRanks = Array.from(byRace.values()).sort(
@@ -620,6 +737,7 @@ async function enrichProfileRaceRanks(
   return {
     profile: {
       ...profile,
+      idSource: resolveProfileIdSource(profile),
       sc2PulseCharId: pulseCharId ?? profile.sc2PulseCharId,
       mainRace: topRace?.race ?? profile.mainRace ?? "Random",
       currentMmr: topRace?.mmr ?? profile.currentMmr,
@@ -647,7 +765,11 @@ async function fetchExternalRecentLadderMatches(
   const results: IExternalLadderMatch[] = [];
   const warnings: string[] = [];
 
-  const validProfiles = profiles.filter((p) => p.profileId && /^\d+$/.test(p.profileId));
+  // Only Blizzard-sourced profiles (idSource !== "sc2pulse") may be used with the
+  // Blizzard Profile API; SC2 Pulse IDs must never be sent to Blizzard.
+  const validProfiles = profiles.filter(
+    (p) => resolveProfileIdSource(p) !== "sc2pulse" && p.profileId && /^\d+$/.test(p.profileId),
+  );
   if (validProfiles.length === 0) {
     warnings.push(
       "Chưa có SC2 Profile ID chính thức từ Battle.net (hãy đăng nhập bằng Battle.net để kéo lịch sử trận Ladder).",
@@ -752,11 +874,12 @@ async function fetchExternalRecentLadderMatches(
  */
 export async function syncFullUserProfile(
   userId: string,
-  options: { characterName?: string; region?: string } = {},
+  options: { characterName?: string; region?: string; locale?: "vi" | "en" } = {},
 ) {
   const user = await UserModel.findById(userId).lean();
   if (!user) return null;
 
+  const locale: "vi" | "en" = options.locale ?? (user.preferredLocale === "vi" ? "vi" : "en");
   const warnings: string[] = [];
   const rawName = options.characterName?.trim() || user.sc2CharacterName;
   const cleanSearchName =
@@ -764,13 +887,15 @@ export async function syncFullUserProfile(
 
   // Obtain Blizzard OAuth client token once for multi-region discovery + ladder summary + match history
   const { token: bnetToken, warning: tokenWarning } = await getBlizzardClientToken();
-  if (tokenWarning && user.bnetId) {
+  if (tokenWarning) {
     warnings.push(tokenWarning);
   }
 
   // Step 1a: Merge existing profiles with freshly discovered multi-region Battle.net profiles (US / EU / KR)
   const mergedProfiles: ISc2Profile[] = (user.sc2Profiles ?? []).map((p) => ({
     ...p,
+    // SRV-C02: stamp legacy records (profileId === sc2PulseCharId -> SC2 Pulse ID)
+    idSource: resolveProfileIdSource(p),
     raceRanks: p.raceRanks ? [...p.raceRanks] : [],
   }));
 
@@ -844,6 +969,7 @@ export async function syncFullUserProfile(
           profileId: String(hit.characterId),
           characterName: hit.name,
           sc2PulseCharId: hit.characterId,
+          idSource: "sc2pulse",
           mainRace: (hit.mainRace as Race) || "Random",
           currentMmr: hit.currentMmr ?? undefined,
           peakMmr: hit.peakMmr ?? undefined,
@@ -914,7 +1040,7 @@ export async function syncFullUserProfile(
     source: pulseSource,
     claimSummary,
     externalMatchesSynced,
-    warnings,
+    warnings: warnings.map((w) => translateWarning(w, locale)),
     stats,
   };
 }

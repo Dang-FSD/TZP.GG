@@ -40,5 +40,16 @@
     "all_in":        { "workers_at_5m": 0.50, "workers_at_7m": 0.45, "supply_block_before_6m_sec": 0.65, "avg_unspent_minerals_early": 0.75 },
     "cheese":        { "workers_at_5m": 0.40, "workers_at_7m": 0.35, "supply_block_before_6m_sec": 0.60, "avg_unspent_minerals_early": 0.70 },
     "unclassified":  { "workers_at_5m": 0.85, "workers_at_7m": 0.85, "supply_block_before_6m_sec": 1.00, "avg_unspent_minerals_early": 1.00 }
+  },
+  "matchup_multipliers": {
+    "ZvZ": { "workers_at_5m": 0.80, "workers_at_7m": 0.84 },
+    "PvP": { "workers_at_5m": 0.86, "workers_at_7m": 0.90 },
+    "TvT": { "workers_at_5m": 0.92, "workers_at_7m": 0.95 },
+    "TvZ": { "workers_at_5m": 1.00, "workers_at_7m": 1.00 },
+    "TvP": { "workers_at_5m": 1.00, "workers_at_7m": 1.00 },
+    "PvZ": { "workers_at_5m": 1.00, "workers_at_7m": 1.00 },
+    "ZvT": { "workers_at_5m": 1.00, "workers_at_7m": 1.00 },
+    "ZvP": { "workers_at_5m": 1.00, "workers_at_7m": 1.00 },
+    "PvT": { "workers_at_5m": 1.00, "workers_at_7m": 1.00 }
   }
 }

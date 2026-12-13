@@ -1,0 +1,46 @@
+# Dependencies & Virtual Envs
+node_modules/
+**/node_modules/
+.venv/
+**/.venv/
+__pycache__/
+**/__pycache__/
+.pytest_cache/
+.ruff_cache/
+
+# Build outputs & Caches
+dist/
+build/
+out/
+release/
+**/dist/
+**/build/
+*.tsbuildinfo
+
+# Lockfiles (rất nặng token)
+package-lock.json
+pnpm-lock.yaml
+yarn.lock
+uv.lock
+
+# Media, Assets & Binary Replays (TZP.GG)
+brand-assets/
+*.png
+*.jpg
+*.jpeg
+*.webp
+*.ico
+*.svg
+*.SC2Replay
+*.mp4
+*.log
+
+# Git & IDE
+.git/
+
+# Tài liệu dài & Ghi chú tham khảo (chỉ đọc chủ động qua @ khi cần)
+FREE_MODELS_BACKUP_GUIDE.md
+ROADMAP.md
+AUDIT_NOTES.md
+HANDOFF.md
+*.bak

@@ -144,3 +144,35 @@ def test_even_match_does_not_trigger_one_sided_cap() -> None:
     )
     assert est.one_sided_match is False
     assert est.micro_score >= 88
+
+
+def test_vietnamese_locale_outputs_vietnamese_across_all_deterministic_layers() -> None:
+    """When locale='vi', Layer 1 reasons, Layer 3 fault contexts & positive highlights use Vietnamese."""
+    player = _make_player(1, "TLOU", apm=145.0, sq=82, result="Win")
+    opponent = _make_player(2, "Opponent", apm=120.0, sq=70, result="Loss")
+    parsed = ParsedReplayData(
+        replay_hash="b" * 64,
+        parser_engine="synthetic",
+        map_name="Alcyone LE",
+        game_version="5.0.14",
+        duration_sec=540,
+        matchup="TvT",
+        region="US",
+        players={1: player, 2: opponent},
+    )
+    summary_vi = build_deterministic_summary(parsed=parsed, perspective_slot=1, locale="vi")
+    assert all(
+        "did not match" not in r.lower() and "key structures before" not in r.lower()
+        for r in summary_vi.layer1_archetype.detection_reasons
+    )
+    assert all(
+        "longest early supply block" not in f.context.lower()
+        and "worker production paused" not in f.context.lower()
+        for f in summary_vi.layer3_snowball_analysis.earliest_root_faults
+    )
+    assert summary_vi.positive_highlights
+    assert all(
+        "closed out the match" not in h.summary.lower()
+        and "maintained clean supply" not in h.summary.lower()
+        for h in summary_vi.positive_highlights
+    )

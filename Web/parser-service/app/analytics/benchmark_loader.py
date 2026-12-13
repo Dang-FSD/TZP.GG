@@ -13,7 +13,12 @@ from itertools import pairwise
 from pathlib import Path
 from typing import Any, Literal
 
-from app.core.extractor import get_workers_at_sec, total_supply_block_sec
+from app.core.extractor import (
+    get_workers_at_sec,
+    infer_matchup,
+    safe_trade_ratio,
+    total_supply_block_sec,
+)
 from app.schemas.summary import (
     ArchetypeCategory,
     BenchmarkComparison,
@@ -108,13 +113,69 @@ def _build_metric_delta(metric_key: str, actual: float, target: float) -> Metric
     )
 
 
+def _resolve_matchup_code(
+    player: PlayerTelemetry | None = None,
+    matchup: str | None = None,
+    opponent: PlayerTelemetry | None = None,
+) -> str | None:
+    """Resolve canonical matchup string like 'ZvZ', 'PvP', 'TvT', or 'TvZ'."""
+    if matchup and matchup.strip():
+        raw = matchup.strip()
+        if len(raw) == 3 and raw[1].lower() == "v":
+            return f"{raw[0].upper()}v{raw[2].upper()}"
+        return raw
+    if player is not None and opponent is not None:
+        return infer_matchup(player.race, opponent.race)
+    return None
+
+
+def _get_matchup_multipliers(
+    data: dict[str, Any],
+    player: PlayerTelemetry | None = None,
+    matchup: str | None = None,
+    opponent: PlayerTelemetry | None = None,
+) -> dict[str, float]:
+    """Return mirror/non-mirror matchup pace multipliers from benchmarks.json (SC2-B03)."""
+    code = _resolve_matchup_code(player=player, matchup=matchup, opponent=opponent)
+    if not code:
+        return {}
+    return data.get("matchup_multipliers", {}).get(code, {})
+
+
+def get_worker_5m_target(
+    player: PlayerTelemetry,
+    archetype_category: ArchetypeCategory | str = "macro",
+    target_league_override: str | None = None,
+    matchup: str | None = None,
+    opponent: PlayerTelemetry | None = None,
+) -> float:
+    """Resolve race-, league-, archetype-, and matchup-adjusted 05:00 worker target."""
+    data = _load_benchmarks_data()
+    race_key = player.race if player.race in data["macro_defaults"] else "Terran"
+    target_league = target_league_override or infer_next_target_league(player.league, player.mmr)
+    if target_league not in data["macro_defaults"][race_key]:
+        target_league = "Diamond"
+    base_val = float(data["macro_defaults"][race_key][target_league]["workers_at_5m"])
+    arch_mult = float(
+        data["archetype_multipliers"].get(str(archetype_category), {}).get("workers_at_5m", 1.0)
+    )
+    matchup_mult = float(
+        _get_matchup_multipliers(
+            data, player=player, matchup=matchup, opponent=opponent
+        ).get("workers_at_5m", 1.0)
+    )
+    return round(base_val * arch_mult * matchup_mult, 1)
+
+
 def evaluate_benchmarks(
     player: PlayerTelemetry,
     duration_sec: int,
     archetype_category: ArchetypeCategory,
     target_league_override: str | None = None,
+    matchup: str | None = None,
+    opponent: PlayerTelemetry | None = None,
 ) -> BenchmarkComparison:
-    """Compare player's actual telemetry against archetype-adjusted rank targets."""
+    """Compare player's actual telemetry against archetype- & matchup-adjusted rank targets."""
     data = _load_benchmarks_data()
     race_key = player.race if player.race in data["macro_defaults"] else "Terran"
     target_league = target_league_override or infer_next_target_league(player.league, player.mmr)
@@ -123,10 +184,13 @@ def evaluate_benchmarks(
 
     base_targets: dict[str, float] = dict(data["macro_defaults"][race_key][target_league])
     mults: dict[str, float] = data["archetype_multipliers"].get(archetype_category, {})
+    matchup_mults: dict[str, float] = _get_matchup_multipliers(
+        data, player=player, matchup=matchup, opponent=opponent
+    )
 
     adjusted_targets: dict[str, float] = {}
     for k, v in base_targets.items():
-        adjusted_targets[k] = round(v * mults.get(k, 1.0), 1)
+        adjusted_targets[k] = round(v * mults.get(k, 1.0) * matchup_mults.get(k, 1.0), 1)
 
     metrics: dict[str, MetricDelta] = {}
 
@@ -280,17 +344,45 @@ def detect_one_sided_match(
 ) -> tuple[bool, str | None, str | None]:
     """Detect clearly lopsided matches to prevent micro-score inflation in self-training.
 
-    Triggers when opponent APM < 55 (when recorded > 0), OR when
-    player APM >= 2.2 * opponent APM combined with trade_ratio >= 2.5.
+    Triggers when the opponent recorded no actions at all (APM = 0, e.g. AFK/left)
+    while the player did, when opponent APM < 55 AND the player clearly outpaces them
+    (player APM >= opponent APM + 30 or >= 1.55x opponent APM; SC2-B06 prevents
+    flagging even Bronze/Silver matches like 48 vs 51 APM), OR when player APM >= 2.2x
+    opponent APM combined with trade_ratio >= 2.5.
+    s2protocol matches (both APM = 0, i.e. APM was never recorded) are ignored.
     """
-    if opponent is None or opponent.apm <= 0:
+    if opponent is None:
         return False, None, None
 
     opp_apm = round(opponent.apm)
     player_apm = round(player.apm)
-    max_trade = max((e.trade_ratio for e in engagements), default=0.0)
 
-    low_opp_apm = opponent.apm < 55.0
+    if opponent.apm <= 0:
+        if player.apm <= 0:
+            return False, None, None
+        vi = (
+            f"Trận thắng miễn phí (đối thủ 0 APM — AFK/thoát trận, so với {player_apm} APM)"
+        )
+        en = f"Free win (opponent 0 APM — AFK/left, vs {player_apm} APM)"
+        return True, vi, en
+
+    max_trade = max(
+        (
+            safe_trade_ratio(e.opponent_lost_value, e.player_lost_value)
+            if (e.opponent_lost_value > 0 or e.player_lost_value > 0)
+            else round(max(0.0, min(9.99, e.trade_ratio)), 2)
+            for e in engagements
+        ),
+        default=0.0,
+    )
+
+    low_opp_apm = (
+        opponent.apm < 55.0
+        and (
+            player.apm >= opponent.apm + 30.0
+            or player.apm >= 1.55 * opponent.apm
+        )
+    )
     massive_gap = (
         player.apm >= 2.2 * opponent.apm
         and max_trade >= 2.5
@@ -333,11 +425,12 @@ def estimate_performance_rank(
     engagements: list[MajorEngagement],
     locale: Literal["vi", "en"] = "vi",
     opponent: PlayerTelemetry | None = None,
+    matchup: str | None = None,
 ) -> EstimatedPerformanceRank:
     """Deterministically estimate independent Macro & Micro (0-100) and Overall = Avg(Macro, Micro).
 
     - `macro_score` (0-100): ONLY Economy & Production
-      SQ (35%) + Supply Block % (25%) + Archetype-adjusted Workers (25%) + Early Unspent (15%).
+      SQ (35%) + Supply Block % (25%) + Archetype/Matchup-adjusted Workers (25%) + Early Unspent (15%).
     - `micro_score` (0-100): ONLY Army Control & Engagements
       Weighted Trade Efficiency (50%) + APM (25%) + Army Preservation / Loss Ratio (25%).
     - `overall_score` (0-100): Exact average `round((macro_score + micro_score) / 2)`.
@@ -346,22 +439,30 @@ def estimate_performance_rank(
     race_key = player.race if player.race in data["macro_defaults"] else "Terran"
     race_table: dict[str, dict[str, float]] = data["macro_defaults"][race_key]
     mults: dict[str, float] = data["archetype_multipliers"].get(archetype_category, {})
+    matchup_mults: dict[str, float] = _get_matchup_multipliers(
+        data, player=player, matchup=matchup, opponent=opponent
+    )
 
-    # Archetype-aware worker target multipliers so aggressive early pushes aren't unfairly penalized
+    # Archetype- and matchup-aware worker target multipliers so aggressive early pushes
+    # and compressed mirror matchups (ZvZ/PvP/TvT) aren't unfairly penalized.
     worker_5m_mult = {
         "macro": 1.0,
         "timing_attack": 0.78,
         "all_in": 0.52,
         "cheese": 0.42,
         "unclassified": 0.85,
-    }.get(archetype_category, mults.get("workers_at_5m", 1.0))
+    }.get(archetype_category, mults.get("workers_at_5m", 1.0)) * matchup_mults.get(
+        "workers_at_5m", 1.0
+    )
     worker_7m_mult = {
         "macro": 1.0,
         "timing_attack": 0.75,
         "all_in": 0.48,
         "cheese": 0.38,
         "unclassified": 0.85,
-    }.get(archetype_category, mults.get("workers_at_7m", 1.0))
+    }.get(archetype_category, mults.get("workers_at_7m", 1.0)) * matchup_mults.get(
+        "workers_at_7m", 1.0
+    )
 
     # =========================================================================
     # 1. MACRO SCORE (0-100) — Strictly Economy & Production
@@ -482,17 +583,27 @@ def estimate_performance_rank(
         winning_fights = 0
         total_player_lost = 0
         total_opp_lost = 0
+        # Re-derive every trade ratio through the shared cap so a legacy/raw
+        # engagement (e.g. player lost 0 -> 1500x) can never inflate Micro.
+        effective_trades: list[float] = []
         for eng in engagements:
+            if eng.opponent_lost_value > 0 or eng.player_lost_value > 0:
+                effective_trade = safe_trade_ratio(
+                    eng.opponent_lost_value, eng.player_lost_value
+                )
+            else:
+                effective_trade = round(max(0.0, min(9.99, float(eng.trade_ratio))), 2)
+            effective_trades.append(effective_trade)
             fight_size = max(100, eng.player_lost_value + eng.opponent_lost_value)
-            weighted_trade_num += eng.trade_ratio * fight_size
+            weighted_trade_num += effective_trade * fight_size
             weighted_trade_den += fight_size
-            if eng.trade_ratio >= 1.2:
+            if effective_trade >= 1.2:
                 winning_fights += 1
             total_player_lost += eng.player_lost_value
             total_opp_lost += eng.opponent_lost_value
 
         weighted_trade = weighted_trade_num / max(1.0, weighted_trade_den)
-        best_trade = max(e.trade_ratio for e in engagements)
+        best_trade = max(effective_trades, default=0.0)
         trade_curve = [
             (37.0, 0.55),
             (52.0, 0.75),
@@ -671,4 +782,6 @@ def estimate_performance_rank(
         one_sided_reason=(one_sided_vi if locale == "vi" else one_sided_en)
         if one_sided_match
         else None,
+        one_sided_reason_vi=one_sided_vi if one_sided_match else None,
+        one_sided_reason_en=one_sided_en if one_sided_match else None,
     )

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
 import {
   Activity,
@@ -32,10 +32,12 @@ import type {
 import { useAuth } from "../app/AuthContext";
 import { ProfileTrendChart } from "../components/charts/ProfileTrendChart";
 import { Sc2RankBadge, getRankTheme } from "../components/rank/Sc2RankBadge";
+import { localizeArchetype, localizeResult, useI18n } from "../i18n";
 import { api } from "../lib/api";
 import { getDesktopBridge } from "../lib/desktopBridge";
 import { formatDrillMetricTarget, formatMmSs, raceBadgeClass } from "../lib/format";
 import { getSocket } from "../lib/socket";
+import { getSwrCache, setSwrCache } from "../lib/swrCache";
 
 function agentStateMeta(state: AgentDeviceState, isVi: boolean) {
   switch (state) {
@@ -112,35 +114,183 @@ function RaceTabIcon({ race }: { race: "ALL" | "Terran" | "Zerg" | "Protoss" }) 
   return <Globe2 className="h-4 w-4 shrink-0" />;
 }
 
+type SessionRecap = NonNullable<ProfileStatsDTO["sessionRecap"]>;
+
+function isSameLocalDay(iso: string, reference: Date): boolean {
+  const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) return false;
+  return (
+    date.getFullYear() === reference.getFullYear() &&
+    date.getMonth() === reference.getMonth() &&
+    date.getDate() === reference.getDate()
+  );
+}
+
+/**
+ * A2 fallback: older cached stats payloads predate `sessionRecap`, so derive the
+ * same summary from today's recent matches instead of hiding the card entirely.
+ */
+function deriveSessionRecap(stats: ProfileStatsDTO | null): SessionRecap | null {
+  if (!stats) return null;
+  if (stats.sessionRecap) return stats.sessionRecap;
+
+  const now = new Date();
+  const todayMatches = stats.recentMatches.filter((m) => isSameLocalDay(m.playedAt, now));
+  if (todayMatches.length === 0) return null;
+
+  const wins = todayMatches.filter((m) => m.result === "Win").length;
+  const losses = todayMatches.filter((m) => m.result === "Loss").length;
+  const scored = todayMatches.filter(
+    (m) => m.result === "Win" || m.result === "Loss",
+  ).length;
+  const winratePct = scored > 0 ? Math.round((wins / scored) * 100) : 0;
+
+  const streakType: "W" | "L" | "N" =
+    todayMatches[0].result === "Win" ? "W" : todayMatches[0].result === "Loss" ? "L" : "N";
+  let streakCount = 0;
+  for (const match of todayMatches) {
+    const type = match.result === "Win" ? "W" : match.result === "Loss" ? "L" : "N";
+    if (type !== streakType) break;
+    streakCount += 1;
+  }
+
+  const sqValues = todayMatches
+    .map((m) => m.sq)
+    .filter((v): v is number => typeof v === "number" && Number.isFinite(v));
+  const apmValues = todayMatches
+    .map((m) => m.apm)
+    .filter((v): v is number => typeof v === "number" && Number.isFinite(v));
+
+  const matchupStats = new Map<string, { games: number; wins: number }>();
+  for (const match of todayMatches) {
+    const entry = matchupStats.get(match.matchup) ?? { games: 0, wins: 0 };
+    entry.games += 1;
+    if (match.result === "Win") entry.wins += 1;
+    matchupStats.set(match.matchup, entry);
+  }
+  let bestMatchup: string | null = null;
+  let bestWinrate = -1;
+  for (const [matchup, entry] of matchupStats) {
+    const winrate = entry.wins / entry.games;
+    if (winrate > bestWinrate) {
+      bestWinrate = winrate;
+      bestMatchup = matchup;
+    }
+  }
+
+  return {
+    date: now.toISOString().slice(0, 10),
+    gamesPlayed: todayMatches.length,
+    wins,
+    losses,
+    winratePct,
+    mmrStart: null,
+    mmrEnd: null,
+    mmrDelta: 0,
+    currentMmr: stats.profile.currentMmr ?? null,
+    streak: { type: streakType, count: streakCount },
+    avgSq: sqValues.length
+      ? Math.round(sqValues.reduce((sum, v) => sum + v, 0) / sqValues.length)
+      : undefined,
+    avgApm: apmValues.length
+      ? Math.round(apmValues.reduce((sum, v) => sum + v, 0) / apmValues.length)
+      : undefined,
+    bestMatchup,
+  };
+}
+
 export function ProfilePage() {
   const { user, locale } = useAuth();
+  const { isVi, t } = useI18n();
   const navigate = useNavigate();
-  const isVi = locale === "vi";
   const desktopBridge = getDesktopBridge();
 
   const [range, setRange] = useState<10 | 20 | 50>(20);
   const [race, setRace] = useState<"ALL" | "Terran" | "Zerg" | "Protoss">("ALL");
   const [region, setRegion] = useState<"ALL" | "US" | "EU" | "KR">("ALL");
-  const [stats, setStats] = useState<ProfileStatsDTO | null>(null);
+  const cacheKey = user ? `profile:${user.userId}:${range}:${race}:${region}:${locale}` : null;
+
+  const [stats, setStats] = useState<ProfileStatsDTO | null>(() =>
+    cacheKey ? getSwrCache<ProfileStatsDTO>(cacheKey) : null,
+  );
   const [loading, setLoading] = useState(false);
   const [syncingPulse, setSyncingPulse] = useState(false);
   const [scanningLocal, setScanningLocal] = useState(false);
-  const [liveState, setLiveState] = useState<AgentDeviceState>("OFFLINE");
+  const [liveState, setLiveState] = useState<AgentDeviceState>(() => {
+    const cached = cacheKey ? getSwrCache<ProfileStatsDTO>(cacheKey) : null;
+    return cached?.profile.agentLiveState ?? "OFFLINE";
+  });
   const [liveScoutBanner, setLiveScoutBanner] = useState<LiveScoutingPayload | null>(null);
   const [toast, setToast] = useState<{ title: string; matchId?: string } | null>(null);
   const [syncWarnings, setSyncWarnings] = useState<string[]>([]);
+  const toastTimerRef = useRef<number | null>(null);
+
+  const showToast = useCallback((next: { title: string; matchId?: string }, ttlMs = 8000) => {
+    setToast(next);
+    if (toastTimerRef.current !== null) window.clearTimeout(toastTimerRef.current);
+    toastTimerRef.current = window.setTimeout(() => {
+      setToast(null);
+      toastTimerRef.current = null;
+    }, ttlMs);
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      if (toastTimerRef.current !== null) {
+        window.clearTimeout(toastTimerRef.current);
+        toastTimerRef.current = null;
+      }
+    };
+  }, []);
+
+  // Never keep the previous account's dashboard on screen while the next
+  // account's stats are loading (account switching / logout → guest login).
+  const previousUserIdRef = useRef<string | null>(user?.userId ?? null);
+  useEffect(() => {
+    const nextUserId = user?.userId ?? null;
+    if (previousUserIdRef.current === nextUserId) return;
+    previousUserIdRef.current = nextUserId;
+    setStats(null);
+    setSyncWarnings([]);
+    setToast(null);
+    setLiveScoutBanner(null);
+    setLiveState("OFFLINE");
+    if (toastTimerRef.current !== null) {
+      window.clearTimeout(toastTimerRef.current);
+      toastTimerRef.current = null;
+    }
+  }, [user?.userId]);
+
+  const sessionRecap = useMemo(() => deriveSessionRecap(stats), [stats]);
 
   const loadStats = useCallback(async () => {
-    if (!user) return;
-    setLoading(true);
+    if (!user || !cacheKey) return;
+    // Stale-While-Revalidate: show cached profile immediately in 0ms, refresh silently in background
+    const cached = getSwrCache<ProfileStatsDTO>(cacheKey);
+    if (cached) {
+      setStats(cached);
+      setLiveState(cached.profile.agentLiveState);
+    } else {
+      setLoading(true);
+    }
     try {
-      const data = await api.getProfileStats(range, race, region);
+      const data = await api.getProfileStats(range, race, region, locale);
       setStats(data);
       setLiveState(data.profile.agentLiveState);
+      setSwrCache(cacheKey, data);
+    } catch (err) {
+      showToast(
+        {
+          title: `${isVi ? "Không tải được thống kê hồ sơ." : "Failed to load profile stats."} ${
+            err instanceof Error ? err.message : ""
+          }`.trim(),
+        },
+        7000,
+      );
     } finally {
       setLoading(false);
     }
-  }, [user, range, race, region]);
+  }, [user, cacheKey, range, race, region, locale, isVi, showToast]);
 
   useEffect(() => {
     void loadStats();
@@ -152,6 +302,9 @@ export function ProfilePage() {
     const socket = getSocket();
 
     const onStatsUpdated = (payload: ProfileStatsDTO) => {
+      if (user) {
+        setSwrCache(`profile:${user.userId}:20:ALL:ALL:${locale}`, payload);
+      }
       if (range === 20 && race === "ALL" && region === "ALL") {
         setStats(payload);
         setLiveState(payload.profile.agentLiveState);
@@ -177,20 +330,49 @@ export function ProfilePage() {
       setLiveScoutBanner(null);
     };
 
+    const onTelemetryReady = () => {
+      // Phase 1 deterministic parse is saved (parseStatus=PARSED): refresh
+      // immediately so newly uploaded matches appear without waiting for Gemini.
+      void loadStats();
+    };
+
+    const onFailed = (payload: { errorCode?: string; userMessage?: string }) => {
+      const rawMsg = payload?.userMessage || "";
+      if (
+        payload?.errorCode === "TOO_SHORT" ||
+        payload?.errorCode === "NOT_1V1" ||
+        /\b(TOO_SHORT|NOT_1V1)\b/i.test(rawMsg)
+      ) {
+        // Ultra-short (<60s instant-leave) and non-1v1 replays are skipped by design, not errors.
+        return;
+      }
+      const msg =
+        rawMsg ||
+        (isVi
+          ? "Phân tích file Replay thất bại — hãy kiểm tra Python parser-service."
+          : "Replay analysis failed — please check that Python parser-service is running.");
+      setSyncWarnings((prev) => (prev.includes(msg) ? prev : [msg, ...prev].slice(0, 4)));
+      showToast({ title: msg }, 9000);
+    };
+
     const onCompleted = (payload: AnalysisCompletedPayload) => {
-      setToast({
-        title: isVi
-          ? `Đã mổ băng xong trận mới (Grade ${payload.overallGrade} · ${payload.overallScore}/100) — Dashboard đã tự cập nhật!`
-          : `New replay analyzed (Grade ${payload.overallGrade} · ${payload.overallScore}/100) — Stats updated live!`,
-        matchId: payload.userMatchId,
-      });
-      setTimeout(() => setToast(null), 9000);
+      showToast(
+        {
+          title: isVi
+            ? `Đã phân tích xong trận mới (${t("common.grade")} ${payload.overallGrade} · ${payload.overallScore}/100) — Dashboard đã tự cập nhật!`
+            : `New replay analyzed (Grade ${payload.overallGrade} · ${payload.overallScore}/100) — Stats updated live!`,
+          matchId: payload.userMatchId,
+        },
+        9000,
+      );
     };
 
     socket.on("profile:stats_updated", onStatsUpdated);
     socket.on("agent:connection_changed", onAgentConn);
     socket.on("live:scouting", onLiveScouting);
     socket.on("live:match_started", onMatchStarted);
+    socket.on("analysis:telemetry_ready", onTelemetryReady);
+    socket.on("analysis:failed", onFailed);
     socket.on("analysis:completed", onCompleted);
 
     return () => {
@@ -198,6 +380,8 @@ export function ProfilePage() {
       socket.off("agent:connection_changed", onAgentConn);
       socket.off("live:scouting", onLiveScouting);
       socket.off("live:match_started", onMatchStarted);
+      socket.off("analysis:telemetry_ready", onTelemetryReady);
+      socket.off("analysis:failed", onFailed);
       socket.off("analysis:completed", onCompleted);
     };
   }, [user, range, race, region, isVi, loadStats]);
@@ -205,7 +389,14 @@ export function ProfilePage() {
   const handleScanLocalReplays = async () => {
     if (!desktopBridge || !user || scanningLocal) return;
     const token = localStorage.getItem("tzp_token");
-    if (!token) return;
+    if (!token) {
+      setSyncWarnings([
+        isVi
+          ? "Phiên đăng nhập chưa có token hợp lệ — vui lòng đăng nhập lại trước khi quét Replay."
+          : "Missing authentication token — please sign in again before scanning replays.",
+      ]);
+      return;
+    }
     setScanningLocal(true);
     setSyncWarnings([]);
     try {
@@ -215,13 +406,47 @@ export function ProfilePage() {
         serverUrl,
         locale,
         maxFiles: 15,
+        forceRescan: true,
       });
-      setToast({
-        title: isVi
-          ? `Quét thư mục Replay hoàn tất: kiểm tra ${res.scannedCount} file · tải mới ${res.uploadedCount} trận · trùng/đã có ${res.skippedCount} trận!`
-          : `Local scan complete: checked ${res.scannedCount} files · uploaded ${res.uploadedCount} · skipped ${res.skippedCount}!`,
-      });
-      setTimeout(() => setToast(null), 8000);
+      if (res.authError) {
+        const authMsg =
+          res.errorSummary ||
+          (isVi
+            ? "Phiên đăng nhập đã hết hạn (HTTP 401) — vui lòng đăng xuất và đăng nhập lại rồi quét lại."
+            : "Authentication session expired (HTTP 401) — please sign in again and retry the scan.");
+        setSyncWarnings([authMsg]);
+        showToast({ title: authMsg }, 9000);
+        return;
+      }
+      const failedDetails = res.details.filter((d) => d.status === "failed");
+      if (res.failedCount > 0) {
+        const failureLines = failedDetails
+          .slice(0, 3)
+          .map(
+            (d) =>
+              `${d.filename}${d.reasonCode ? ` [${d.reasonCode}]` : ""}: ${d.message || (isVi ? "Lỗi tải lên" : "Upload failed")}`,
+          );
+        setSyncWarnings(
+          failureLines.length > 0
+            ? failureLines
+            : [
+                res.errorSummary ||
+                  (isVi
+                    ? `Có ${res.failedCount} file Replay tải lên thất bại — hãy thử quét lại.`
+                    : `${res.failedCount} replay file(s) failed to upload — please retry.`),
+              ],
+        );
+      } else if (res.errorSummary) {
+        setSyncWarnings([res.errorSummary]);
+      }
+      showToast(
+        {
+          title: isVi
+            ? `Quét thư mục Replay hoàn tất: kiểm tra ${res.scannedCount} file · tải mới ${res.uploadedCount} · đã có ${res.skippedCount}${res.failedCount > 0 ? ` · lỗi ${res.failedCount}` : ""}`
+            : `Local scan complete: checked ${res.scannedCount} files · uploaded ${res.uploadedCount} · skipped ${res.skippedCount}${res.failedCount > 0 ? ` · failed ${res.failedCount}` : ""}`,
+        },
+        8000,
+      );
       void loadStats();
     } catch (err) {
       setSyncWarnings([
@@ -252,14 +477,16 @@ export function ProfilePage() {
         filename,
         mapName: item.mapName,
       });
-      setToast({
-        title: res.opened
-          ? isVi
-            ? `Đang mở trận ${item.mapName} trực tiếp trong StarCraft II!`
-            : `Launching ${item.mapName} directly in StarCraft II!`
-          : res.error || (isVi ? "Không mở được file Replay." : "Failed to open replay."),
-      });
-      setTimeout(() => setToast(null), 6000);
+      showToast(
+        {
+          title: res.opened
+            ? isVi
+              ? `Đang mở trận ${item.mapName} trực tiếp trong StarCraft II!`
+              : `Launching ${item.mapName} directly in StarCraft II!`
+            : res.error || (isVi ? "Không mở được file Replay." : "Failed to open replay."),
+        },
+        6000,
+      );
     } catch (err) {
       setSyncWarnings([err instanceof Error ? err.message : String(err)]);
     }
@@ -311,17 +538,19 @@ export function ProfilePage() {
         partsVi.push(`kéo ${extCount} trận Ladder gần nhất`);
         partsEn.push(`synced ${extCount} recent ladder matches`);
       }
-      setToast({
-        title:
-          partsVi.length > 0
-            ? isVi
-              ? `Đồng bộ hoàn tất: ${partsVi.join(" · ")}!`
-              : `Sync complete: ${partsEn.join(" · ")}!`
-            : isVi
-              ? "Đã kiểm tra đồng bộ — tất cả dữ liệu tài khoản đều đang mới nhất."
-              : "Sync checked — your profile and matches are up to date.",
-      });
-      setTimeout(() => setToast(null), 8000);
+      showToast(
+        {
+          title:
+            partsVi.length > 0
+              ? isVi
+                ? `Đồng bộ hoàn tất: ${partsVi.join(" · ")}!`
+                : `Sync complete: ${partsEn.join(" · ")}!`
+              : isVi
+                ? "Đã kiểm tra đồng bộ — tất cả dữ liệu tài khoản đều đang mới nhất."
+                : "Sync checked — your profile and matches are up to date.",
+        },
+        8000,
+      );
     } catch (err) {
       setSyncWarnings([
         isVi
@@ -405,7 +634,7 @@ export function ProfilePage() {
             {liveScoutBanner ? (
               <div>
                 <div className="text-xs font-bold tracking-wider text-amber-300 uppercase">
-                  {isVi ? "LIVE PRE-GAME SCOUTING" : "LIVE PRE-GAME SCOUTING"}
+                  {t("profile.livePreGameScouting")}
                 </div>
                 <div className="text-sm font-bold text-white">
                   vs {liveScoutBanner.opponentName} ({liveScoutBanner.opponentRace})
@@ -463,7 +692,9 @@ export function ProfilePage() {
                   {stats?.profile.mainRace || "Random"}
                 </span>
                 <span className="rounded-md bg-indigo-500/15 px-2 py-0.5 text-[11px] font-bold text-indigo-300">
-                  {user.authProvider === "battlenet" ? "Battle.net Verified" : "Quick Dev"}
+                  {user.authProvider === "battlenet"
+                    ? t("profile.battleNetVerified")
+                    : t("profile.quickDev")}
                 </span>
               </div>
 
@@ -473,7 +704,7 @@ export function ProfilePage() {
                   <strong className="text-white">
                     {stats?.profile.currentMmr ?? "—"}
                   </strong>
-                  {stats?.profile.peakMmr ? ` (Peak ${stats.profile.peakMmr})` : ""}
+                  {stats?.profile.peakMmr ? ` (${t("common.peak")} ${stats.profile.peakMmr})` : ""}
                 </span>
                 <span className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 font-semibold ${stateUi.badge}`}>
                   <span className={`h-2 w-2 rounded-full ${stateUi.dot}`} />
@@ -493,7 +724,7 @@ export function ProfilePage() {
                   region === "ALL" ? "bg-sky-500 text-slate-950" : "text-slate-300 hover:text-white"
                 }`}
               >
-                {isVi ? "Tất cả SV" : "ALL"}
+                {t("common.all")}
               </button>
               {(["US", "EU", "KR"] as const).map((reg) => {
                 const available = (stats?.profile.availableRegions ?? ["US"]).includes(reg);
@@ -506,7 +737,7 @@ export function ProfilePage() {
                     onClick={() => setRegion(reg)}
                     title={
                       available
-                        ? `${reg} Server`
+                        ? t("profile.serverLabel", { region: reg })
                         : isVi
                           ? `Tài khoản chưa có dữ liệu trên server ${reg}`
                           : `No SC2 profile on ${reg}`
@@ -651,6 +882,100 @@ export function ProfilePage() {
         </div>
       </section>
 
+      {/* A2 "Today's Grind" Session Recap */}
+      {stats && (
+        <section className="rounded-2xl border border-emerald-500/35 bg-gradient-to-r from-emerald-950/35 via-[#111827] to-[#0b1220] p-5">
+          <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+            <h2 className="flex items-center gap-2 text-sm font-extrabold tracking-wider text-emerald-200 uppercase">
+              <Sparkles className="h-4 w-4 text-emerald-400" />
+              {t("session.title")}
+            </h2>
+            {sessionRecap?.date && (
+              <span className="font-mono-tabular text-[11px] text-slate-400">{sessionRecap.date}</span>
+            )}
+          </div>
+
+          {sessionRecap && (sessionRecap.gamesPlayed ?? 0) > 0 ? (
+            <>
+              <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-3 xl:grid-cols-6">
+                <div className="rounded-xl border border-slate-800 bg-[#0b1220] px-3 py-2.5">
+                  <div className="text-[10px] font-bold tracking-wider text-slate-400 uppercase">
+                    {t("common.games")}
+                  </div>
+                  <div className="font-mono-tabular mt-1 text-lg font-black text-white">
+                    {t("session.gamesPlayed", { count: sessionRecap.gamesPlayed ?? 0 })}
+                  </div>
+                </div>
+                <div className="rounded-xl border border-slate-800 bg-[#0b1220] px-3 py-2.5">
+                  <div className="text-[10px] font-bold tracking-wider text-slate-400 uppercase">
+                    W – L
+                  </div>
+                  <div className="font-mono-tabular mt-1 text-lg font-black text-white">
+                    {t("session.winLoss", {
+                      wins: sessionRecap.wins ?? 0,
+                      losses: sessionRecap.losses ?? 0,
+                    })}
+                  </div>
+                </div>
+                <div className="rounded-xl border border-slate-800 bg-[#0b1220] px-3 py-2.5">
+                  <div className="text-[10px] font-bold tracking-wider text-slate-400 uppercase">
+                    {t("common.winrate")}
+                  </div>
+                  <div className="font-mono-tabular mt-1 text-lg font-black text-emerald-300">
+                    {sessionRecap.winratePct ?? 0}%
+                  </div>
+                </div>
+                <div className="rounded-xl border border-slate-800 bg-[#0b1220] px-3 py-2.5">
+                  <div className="text-[10px] font-bold tracking-wider text-slate-400 uppercase">MMR</div>
+                  <div className="font-mono-tabular mt-1 text-lg font-black text-sky-300">
+                    {sessionRecap.mmrDelta
+                      ? `${sessionRecap.mmrDelta > 0 ? "+" : ""}${sessionRecap.mmrDelta}`
+                      : sessionRecap.currentMmr ?? "—"}
+                  </div>
+                </div>
+                <div className="rounded-xl border border-slate-800 bg-[#0b1220] px-3 py-2.5">
+                  <div className="text-[10px] font-bold tracking-wider text-slate-400 uppercase">
+                    {t("common.peak")}
+                  </div>
+                  <div className="font-mono-tabular mt-1 text-lg font-black text-amber-300">
+                    {sessionRecap.streak && sessionRecap.streak.count > 0
+                      ? sessionRecap.streak.type === "W"
+                        ? t("session.streakWin", { count: sessionRecap.streak.count })
+                        : sessionRecap.streak.type === "L"
+                          ? t("session.streakLoss", { count: sessionRecap.streak.count })
+                          : "—"
+                      : "—"}
+                  </div>
+                </div>
+                <div className="rounded-xl border border-slate-800 bg-[#0b1220] px-3 py-2.5">
+                  <div className="text-[10px] font-bold tracking-wider text-slate-400 uppercase">
+                    SQ / APM
+                  </div>
+                  <div className="font-mono-tabular mt-1 text-lg font-black text-purple-300">
+                    {sessionRecap.avgSq ?? "—"} / {sessionRecap.avgApm ?? "—"}
+                  </div>
+                </div>
+              </div>
+
+              <div className="mt-3 flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-slate-300">
+                {sessionRecap.bestMatchup && (
+                  <span>
+                    {t("session.bestMatchup", { matchup: sessionRecap.bestMatchup })}
+                  </span>
+                )}
+                {(isVi ? sessionRecap.summaryVi : sessionRecap.summaryEn) && (
+                  <span className="text-slate-400">
+                    {isVi ? sessionRecap.summaryVi : sessionRecap.summaryEn}
+                  </span>
+                )}
+              </div>
+            </>
+          ) : (
+            <p className="text-xs leading-relaxed text-slate-400">{t("session.empty")}</p>
+          )}
+        </section>
+      )}
+
       {/* Race-Specific Macro Focus Strip (Terran SCV/MULE, Zerg Drone/Overlord, Protoss Probe/Chrono) */}
       {race !== "ALL" && (stats?.kpis.raceSpecificMetrics?.length ?? 0) > 0 && (
         <section
@@ -669,7 +994,7 @@ export function ProfilePage() {
                 : `Race-Specific Macro Metrics — ${race}`}
             </span>
             <span className="font-mono-tabular text-[11px] text-slate-400">
-              {stats?.profile.region || "US"} Server
+              {t("profile.serverLabel", { region: stats?.profile.region || "US" })}
             </span>
           </div>
           <div className="grid grid-cols-1 gap-3 md:grid-cols-3">
@@ -787,7 +1112,7 @@ export function ProfilePage() {
           </div>
           <div className="grid grid-cols-2 gap-3">
             <div className="rounded-xl bg-[#0c1322] p-2.5">
-              <div className="text-[10px] text-slate-400">Avg SQ</div>
+              <div className="text-[10px] text-slate-400">{t("profile.avgSq")}</div>
               <div className="mt-0.5 flex items-baseline justify-between">
                 <span className="font-mono-tabular text-base font-black text-amber-300">
                   {stats?.kpis.coreMetrics.avgSq ?? "—"}
@@ -796,7 +1121,7 @@ export function ProfilePage() {
               </div>
             </div>
             <div className="rounded-xl bg-[#0c1322] p-2.5">
-              <div className="text-[10px] text-slate-400">Avg APM</div>
+              <div className="text-[10px] text-slate-400">{t("profile.avgApm")}</div>
               <div className="mt-0.5 flex items-baseline justify-between">
                 <span className="font-mono-tabular text-base font-black text-purple-300">
                   {stats ? Math.round(stats.kpis.coreMetrics.avgApm) : "—"}
@@ -805,7 +1130,7 @@ export function ProfilePage() {
               </div>
             </div>
             <div className="rounded-xl bg-[#0c1322] p-2.5">
-              <div className="text-[10px] text-slate-400">Supply Block</div>
+              <div className="text-[10px] text-slate-400">{t("profile.supplyBlock")}</div>
               <div className="mt-0.5 flex items-baseline justify-between">
                 <span className="font-mono-tabular text-base font-black text-rose-300">
                   {stats ? `${stats.kpis.coreMetrics.avgSupplyBlockPct}%` : "—"}
@@ -816,7 +1141,7 @@ export function ProfilePage() {
               </div>
             </div>
             <div className="rounded-xl bg-[#0c1322] p-2.5">
-              <div className="text-[10px] text-slate-400">Workers @ 05:00</div>
+              <div className="text-[10px] text-slate-400">{t("profile.workersAt5m")}</div>
               <div className="mt-0.5 flex items-baseline justify-between">
                 <span className="font-mono-tabular text-base font-black text-sky-300">
                   {stats?.kpis.coreMetrics.avgWorkersAt5m || "—"}
@@ -832,7 +1157,7 @@ export function ProfilePage() {
           <div className="mb-2 flex items-center justify-between text-xs font-bold tracking-wider text-slate-400 uppercase">
             <span className="inline-flex items-center gap-1.5 text-emerald-300">
               <Target className="h-4 w-4" />
-              Active Drill
+              {t("profile.activeDrillBadge")}
             </span>
             {stats?.kpis.activeDrill && (
               <span className="font-mono-tabular rounded-full bg-emerald-500/15 px-2 py-0.5 text-[11px] font-bold text-emerald-300">
@@ -866,7 +1191,7 @@ export function ProfilePage() {
                           : "border-slate-800 bg-slate-900/60"
                       }`}
                     >
-                      <div className="text-[9px] font-bold text-slate-400">G{idx + 1}</div>
+                      <div className="text-[9px] font-bold text-slate-400">{t("common.gamesShort")}{idx + 1}</div>
                       {item ? (
                         <div className="mt-1 flex items-center justify-center gap-1">
                           {item.passed ? (
@@ -941,7 +1266,7 @@ export function ProfilePage() {
                     race === rc ? "bg-emerald-500 text-slate-950" : "text-slate-400 hover:text-white"
                   }`}
                 >
-                  {rc}
+                  {rc === "ALL" ? t("common.all") : rc}
                 </button>
               ))}
             </div>
@@ -1047,9 +1372,9 @@ export function ProfilePage() {
                   <span className="font-mono-tabular shrink-0 text-sky-300">{row.usagePct}%</span>
                 </div>
                 <div className="mt-1 flex items-center justify-between text-[11px] text-slate-400">
-                  <span className="uppercase">{row.category.replace("_", " ")}</span>
+                  <span className="uppercase">{localizeArchetype(row.category, locale)}</span>
                   <span className="font-mono-tabular">
-                    WR{" "}
+                    {t("common.wrShort")}{" "}
                     <strong className={row.winratePct >= 50 ? "text-emerald-300" : "text-amber-300"}>
                       {row.winratePct}%
                     </strong>{" "}
@@ -1112,7 +1437,7 @@ export function ProfilePage() {
                             : "bg-slate-800 text-slate-400"
                       }`}
                     >
-                      {item.result}
+                      {localizeResult(item.result, locale)}
                     </span>
                     <div className="min-w-0">
                       <div className="flex flex-wrap items-center gap-2">
@@ -1131,7 +1456,7 @@ export function ProfilePage() {
                         )}
                       </div>
                       <div className="mt-0.5 text-[11px] text-slate-400">
-                        {new Date(item.playedAt).toLocaleString()}
+                        {new Date(item.playedAt).toLocaleString(locale === "vi" ? "vi-VN" : "en-US")}
                         {item.sq !== null && item.sq !== undefined && item.apm !== null && item.apm !== undefined && (
                           <span className="font-mono-tabular ml-2 text-slate-300">
                             · SQ {item.sq} · {Math.round(item.apm)} APM
@@ -1195,7 +1520,7 @@ export function ProfilePage() {
                           className="inline-flex items-center gap-1.5 rounded-lg border border-emerald-500/40 bg-emerald-500/15 px-3 py-1.5 text-xs font-bold text-emerald-300 transition hover:bg-emerald-500/25"
                         >
                           <UploadCloud className="h-3.5 w-3.5" />
-                          {isVi ? "Upload Replay" : "Upload Replay"}
+                          {t("profile.uploadReplay")}
                         </Link>
                       </>
                     )}
