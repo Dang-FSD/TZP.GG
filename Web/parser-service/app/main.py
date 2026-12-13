@@ -11,7 +11,8 @@ from pathlib import Path
 from typing import Annotated, Literal
 
 from fastapi import Depends, FastAPI, File, Form, Header, HTTPException, UploadFile
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
+from starlette.concurrency import run_in_threadpool
 
 from app.ai.coach import AICoachError, generate_ai_coach_report
 from app.analytics.pipeline import build_deterministic_summary
@@ -65,11 +66,14 @@ class MinimapImagePayload(BaseModel):
     opponent_lost_value: int
     top_units_lost: list[str]
     location_hint: str
+    # Real number of unit-death points rendered on this minimap (PY-E06);
+    # older callers that omit it keep parsing via the default.
+    death_points_count: int = Field(default=0, ge=0)
 
 
 class CoachRequest(BaseModel):
     summary: DeterministicSummary
-    locale: Literal["vi", "en"] = "vi"
+    locale: Literal["vi", "en"] = "en"
     model: str | None = None
     minimap_images: list[MinimapImagePayload] = []
 
@@ -122,7 +126,8 @@ async def internal_parse_replay(
     player_name: Annotated[str | None, Form()] = None,
     target_league: Annotated[str | None, Form()] = None,
     run_ai: Annotated[bool, Form()] = False,
-    locale: Annotated[Literal["vi", "en"], Form()] = "vi",
+    locale: Annotated[Literal["vi", "en"], Form()] = "en",
+    run_minimap: Annotated[bool, Form()] = True,
 ) -> ParseAndAnalyzeResponse:
     """Decode an uploaded `.SC2Replay` file, run 3-layer analysis, and optionally call Gemini."""
     slot_choice: Literal[1, 2] = 1 if perspective_slot == 1 else 2
@@ -138,7 +143,8 @@ async def internal_parse_replay(
         tmp_path = Path(tmp.name)
 
     try:
-        parsed = parse_sc2_replay(tmp_path)
+        # Blocking parse/render/Gemini must never stall the event loop (PY-E07).
+        parsed = await run_in_threadpool(parse_sc2_replay, tmp_path)
         active_slot = resolve_perspective_slot(
             parsed=parsed,
             player_name=player_name,
@@ -152,7 +158,8 @@ async def internal_parse_replay(
     finally:
         tmp_path.unlink(missing_ok=True)
 
-    summary = build_deterministic_summary(
+    summary = await run_in_threadpool(
+        build_deterministic_summary,
         parsed=parsed,
         perspective_slot=active_slot,
         target_league_override=target_league,
@@ -160,13 +167,19 @@ async def internal_parse_replay(
     )
     summary_bytes = len(summary.model_dump_json().encode("utf-8"))
 
-    # Phase 4: Render 2D Tactical Minimap PNGs for top 1-2 major engagements
-    rendered_minimaps = render_engagement_minimaps(
-        parsed=parsed,
-        summary=summary,
-        perspective_slot=active_slot,
-        max_engagements=2,
-    )
+    # Phase 4: Render 2D Tactical Minimap PNGs for top 1-2 major engagements.
+    # Skipped entirely when the caller only needs the deterministic summary
+    # (e.g. re-localizing an existing analysis).
+    rendered_minimaps: list[RenderedMinimapEngagement] = []
+    if run_minimap:
+        rendered_minimaps = await run_in_threadpool(
+            render_engagement_minimaps,
+            parsed=parsed,
+            summary=summary,
+            perspective_slot=active_slot,
+            max_engagements=2,
+            locale=locale,
+        )
     minimap_payloads = [
         MinimapImagePayload(
             engagement_id=mm.engagement_id,
@@ -178,6 +191,7 @@ async def internal_parse_replay(
             opponent_lost_value=mm.opponent_lost_value,
             top_units_lost=mm.top_units_lost,
             location_hint=mm.location_hint,
+            death_points_count=mm.death_points_count,
         )
         for mm in rendered_minimaps
     ]
@@ -185,7 +199,8 @@ async def internal_parse_replay(
     coach_resp: CoachResponse | None = None
     if run_ai:
         try:
-            res = generate_ai_coach_report(
+            res = await run_in_threadpool(
+                generate_ai_coach_report,
                 summary=summary,
                 locale=locale,
                 minimap_images=rendered_minimaps,
@@ -216,7 +231,7 @@ async def internal_parse_replay(
     response_model=CoachResponse,
     dependencies=[Depends(verify_internal_secret)],
 )
-def internal_coach_summary(payload: CoachRequest) -> CoachResponse:
+async def internal_coach_summary(payload: CoachRequest) -> CoachResponse:
     """Run Gemini AI Coach (Multimodal when 2D minimaps provided) + Post-Validator."""
     rendered_minimaps: list[RenderedMinimapEngagement] = []
     for mm in payload.minimap_images[:2]:
@@ -234,14 +249,15 @@ def internal_coach_summary(payload: CoachRequest) -> CoachResponse:
                     opponent_lost_value=mm.opponent_lost_value,
                     top_units_lost=mm.top_units_lost,
                     location_hint=mm.location_hint,
-                    death_points_count=1,
+                    death_points_count=mm.death_points_count,
                 )
             )
         except (binascii.Error, ValueError) as exc:
             logging.getLogger(__name__).warning("Invalid base64 minimap payload skipped: %s", exc)
 
     try:
-        res = generate_ai_coach_report(
+        res = await run_in_threadpool(
+            generate_ai_coach_report,
             summary=payload.summary,
             locale=payload.locale,
             model_override=payload.model,

@@ -6,6 +6,7 @@ import type {
   AnalysisCompletedPayload,
   AnalysisFailedPayload,
   AnalysisProgressPayload,
+  AnalysisTelemetryReadyPayload,
   ClientToServerEvents,
   CoachNoteDTO,
   LiveScoutingPayload,
@@ -13,6 +14,7 @@ import type {
   ServerToClientEvents,
 } from "@tzp/shared-types";
 import { env } from "../config/env.js";
+import { UserMatchModel } from "../models/UserMatch.js";
 
 let ioInstance: SocketIOServer<ClientToServerEvents, ServerToClientEvents> | null = null;
 
@@ -42,7 +44,11 @@ export function initSocketGateway(httpServer: HttpServer) {
       try {
         const decoded = jwt.verify(token, env.JWT_SECRET) as { userId: string };
         socket.data.userId = decoded.userId;
-      } catch {
+      } catch (err) {
+        // Expired/invalid JWT: flag the socket so we can tell the client instead of failing silently
+        if (err instanceof jwt.TokenExpiredError || (err instanceof Error && (err as { name?: string }).name === "TokenExpiredError")) {
+          socket.data.tokenExpired = true;
+        }
         // Allow anonymous connection for public share viewers, just don't bind user room
       }
     }
@@ -51,12 +57,34 @@ export function initSocketGateway(httpServer: HttpServer) {
 
   ioInstance.on("connection", (socket) => {
     const userId = socket.data.userId as string | undefined;
+    if (socket.data.tokenExpired) {
+      socket.emit("auth_expired", { reason: "token_expired" });
+    }
     if (userId) {
       socket.join(`user:${userId}`);
     }
 
-    socket.on("room:join_match", (userMatchId) => {
-      if (userMatchId) socket.join(`userMatch:${userMatchId}`);
+    socket.on("room:join_match", async (userMatchId) => {
+      if (!userMatchId || typeof userMatchId !== "string") return;
+      const userId = socket.data.userId as string | undefined;
+      try {
+        const um = await UserMatchModel.findById(userMatchId).lean();
+        // ACL: only the owner (or a signed-in viewer of a non-private match) may join.
+        // Anonymous viewers may still follow public/unlisted matches.
+        if (um?.share?.visibility === "private" && String(um.userId) !== userId) {
+          socket.emit("room:join_match_denied", { userMatchId, reason: "private" });
+          return;
+        }
+        socket.join(`userMatch:${userMatchId}`);
+      } catch (err) {
+        console.warn(
+          "[TZP.GG Socket] room:join_match lookup failed for",
+          userMatchId,
+          err instanceof Error ? err.message : err,
+        );
+        // Unknown match id: still join the (empty) room, mirroring the old behaviour
+        socket.join(`userMatch:${userMatchId}`);
+      }
     });
 
     socket.on("room:leave_match", (userMatchId) => {
@@ -70,6 +98,17 @@ export function initSocketGateway(httpServer: HttpServer) {
 export function emitAnalysisProgress(userId: string, payload: AnalysisProgressPayload): void {
   if (!ioInstance) return;
   ioInstance.to(`user:${userId}`).to(`userMatch:${payload.userMatchId}`).emit("analysis:progress", payload);
+}
+
+export function emitAnalysisTelemetryReady(
+  userId: string,
+  payload: AnalysisTelemetryReadyPayload,
+): void {
+  if (!ioInstance) return;
+  ioInstance
+    .to(`user:${userId}`)
+    .to(`userMatch:${payload.userMatchId}`)
+    .emit("analysis:telemetry_ready", payload);
 }
 
 export function emitAnalysisCompleted(userId: string, payload: AnalysisCompletedPayload): void {
@@ -112,5 +151,13 @@ export function emitLiveMatchStarted(userId: string): void {
   ioInstance.to(`user:${userId}`).emit("live:match_started", {
     status: "IN_GAME_PASSIVE",
     startedAt: new Date().toISOString(),
+  });
+}
+
+export function emitLivePostGame(userId: string): void {
+  if (!ioInstance) return;
+  ioInstance.to(`user:${userId}`).emit("live:post_game", {
+    status: "POST_GAME",
+    endedAt: new Date().toISOString(),
   });
 }

@@ -26,7 +26,7 @@ const UserMatchSchema = new Schema<IUserMatch>(
     userId: { type: Schema.Types.ObjectId, ref: "User", required: true },
     matchId: { type: Schema.Types.ObjectId, ref: "Match", required: true },
     perspectivePlayerSlot: { type: Number, enum: [1, 2], required: true, default: 1 },
-    preferredLocale: { type: String, enum: ["vi", "en"], default: "vi" },
+    preferredLocale: { type: String, enum: ["vi", "en"], default: "en" },
     source: { type: String, enum: ["manual_web", "local_agent"], default: "manual_web" },
     share: {
       shareId: { type: String, required: true, unique: true },

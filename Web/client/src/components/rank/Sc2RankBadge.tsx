@@ -1,4 +1,5 @@
 import { useId } from "react";
+import { useI18n } from "../../i18n";
 
 export type Sc2RankTier =
   | "Bronze"
@@ -199,6 +200,7 @@ export function Sc2RankBadge({
   size = "md",
   className = "",
 }: Sc2RankBadgeProps) {
+  const { t } = useI18n();
   const uid = useId().replace(/:/g, "");
   const parsed = parseSc2League(league);
   const theme = RANK_THEMES[parsed.tier];
@@ -536,7 +538,7 @@ export function Sc2RankBadge({
       {clampedScore !== null && (
         <div className={`mt-2 ${dims.barW}`}>
           <div className="mb-1 flex items-center justify-between text-[10px] font-bold">
-            <span className="text-slate-400">SCORE</span>
+            <span className="text-slate-400">{t("common.score").toUpperCase()}</span>
             <span className={`font-mono-tabular ${theme.textColor}`}>{clampedScore}/100</span>
           </div>
           <div className="h-1.5 w-full overflow-hidden rounded-full bg-slate-800/90 ring-1 ring-white/5">

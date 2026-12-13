@@ -63,12 +63,62 @@ function generateCoachingCode(): string {
   return `COACH-${suffix}`;
 }
 
+function isDuplicateKeyError(err: unknown): boolean {
+  return (
+    typeof err === "object" &&
+    err !== null &&
+    ((err as { code?: unknown }).code === 11000 ||
+      (err instanceof Error && err.message.includes("E11000")))
+  );
+}
+
+/** Assign a fresh unique coaching share code, retrying on unique-index collisions. */
+async function assignNewCoachingShareCode(userId: string): Promise<string> {
+  let lastError: unknown = null;
+  for (let attempt = 0; attempt < 5; attempt++) {
+    const code = generateCoachingCode();
+    try {
+      const updated = await UserModel.findOneAndUpdate(
+        { _id: userId },
+        { $set: { coachingShareCode: code } },
+        { new: true },
+      ).lean();
+      if (updated?.coachingShareCode) return updated.coachingShareCode;
+      break;
+    } catch (err) {
+      lastError = err;
+      if (!isDuplicateKeyError(err)) throw err;
+      // Another user already holds this code — generate a fresh one and retry.
+    }
+  }
+  const current = await UserModel.findById(userId).lean();
+  if (current?.coachingShareCode) return current.coachingShareCode;
+  throw lastError instanceof Error ? lastError : new Error("Failed to assign coaching share code");
+}
+
 async function ensureCoachingShareCode(userId: string): Promise<string> {
   const user = await UserModel.findById(userId).lean();
   if (user?.coachingShareCode) return user.coachingShareCode;
   const code = generateCoachingCode();
-  await UserModel.updateOne({ _id: userId }, { $set: { coachingShareCode: code } });
-  return code;
+  try {
+    // Atomic set-if-absent: concurrent requests cannot overwrite each other's code.
+    const updated = await UserModel.findOneAndUpdate(
+      {
+        _id: userId,
+        $or: [{ coachingShareCode: { $exists: false } }, { coachingShareCode: null }],
+      },
+      { $set: { coachingShareCode: code } },
+      { new: true },
+    ).lean();
+    if (updated?.coachingShareCode) return updated.coachingShareCode;
+  } catch (err) {
+    if (!isDuplicateKeyError(err)) throw err;
+    // Code collided with another user — fall through to the retrying assigner.
+    return assignNewCoachingShareCode(userId);
+  }
+  const current = await UserModel.findById(userId).lean();
+  if (current?.coachingShareCode) return current.coachingShareCode;
+  return assignNewCoachingShareCode(userId);
 }
 
 /** Generate or retrieve current user's 1-1 Coaching Share Code. */
@@ -80,11 +130,7 @@ coachingRouter.post("/share-code", requireAuth, async (req, res) => {
   const regenerate = Boolean(req.body?.regenerate);
   let code: string;
   if (regenerate) {
-    code = generateCoachingCode();
-    await UserModel.updateOne(
-      { _id: req.user.userId },
-      { $set: { coachingShareCode: code } },
-    );
+    code = await assignNewCoachingShareCode(req.user.userId);
   } else {
     code = await ensureCoachingShareCode(req.user.userId);
   }
@@ -105,6 +151,7 @@ coachingRouter.get("/overview", optionalAuth, async (req, res) => {
   const rawRange = Number(req.query.range ?? 20);
   const range = Math.max(5, Math.min(20, Number.isFinite(rawRange) ? rawRange : 20));
   const shareCode = typeof req.query.shareCode === "string" ? req.query.shareCode.trim().toUpperCase() : "";
+  const locale: "vi" | "en" = req.query.locale === "en" ? "en" : "vi";
 
   let targetUserId: string | null = null;
   let mode: "self" | "coach_view" = "self";
@@ -114,7 +161,10 @@ coachingRouter.get("/overview", optionalAuth, async (req, res) => {
     if (!student) {
       res.status(404).json({
         error: "COACHING_CODE_NOT_FOUND",
-        message: "Không tìm thấy hồ sơ học viên với mã chia sẻ này.",
+        message:
+          locale === "vi"
+            ? "Không tìm thấy hồ sơ học viên với mã chia sẻ này."
+            : "Student profile not found for this share code.",
       });
       return;
     }
@@ -129,25 +179,39 @@ coachingRouter.get("/overview", optionalAuth, async (req, res) => {
   }
 
   const coachingShareCode = await ensureCoachingShareCode(targetUserId);
-  const stats = await computeUserProfileStats(targetUserId, { range, race: "ALL", region: "ALL" });
+  // Use the same stats computation (and locale) as GET /profile so both endpoints share the same match window
+  const stats = await computeUserProfileStats(targetUserId, { range, race: "ALL", region: "ALL", locale });
   if (!stats) {
     res.status(404).json({ error: "USER_NOT_FOUND" });
     return;
   }
 
-  // Pull root faults across last `range` analyzed user matches
-  const userMatches = await UserMatchModel.find({ userId: targetUserId })
-    .sort({ createdAt: -1 })
-    .limit(range)
-    .lean();
+  // Pull root faults across the exact same match window /profile uses:
+  // stats.trendSeries is that window (newest `range` replay rows by playedAt).
+  const windowUserMatchIds = stats.trendSeries.map((t) => t.userMatchId);
+  const userMatches =
+    windowUserMatchIds.length > 0
+      ? await UserMatchModel.find({ _id: { $in: windowUserMatchIds }, userId: targetUserId }).lean()
+      : [];
 
   const matchIds = userMatches.map((um) => um.matchId);
   const [matches, analyses] = await Promise.all([
-    MatchModel.find({ _id: { $in: matchIds }, parseStatus: "PARSED" }).lean(),
-    ReplayAnalysisModel.find({ matchId: { $in: matchIds }, status: "COMPLETED" }).lean(),
+    MatchModel.find({ _id: { $in: matchIds }, parseStatus: "PARSED" })
+      .select("-telemetrySeries")
+      .lean(),
+    ReplayAnalysisModel.find({ matchId: { $in: matchIds }, status: "COMPLETED" })
+      .select(
+        "matchId perspectivePlayerSlot locale status deterministicSummary.estimated_performance_rank deterministicSummary.layer3_snowball_analysis.earliest_root_faults",
+      )
+      .lean(),
   ]);
 
   const parsedMatchIds = new Set(matches.map((m) => String(m._id)));
+  // Sort the match window by actual playedAt (newest first) instead of createdAt
+  matches.sort(
+    (a, b) =>
+      new Date(b.metadata?.playedAt ?? 0).getTime() - new Date(a.metadata?.playedAt ?? 0).getTime(),
+  );
   const analysisByKey = new Map<string, (typeof analyses)[number]>();
   for (const a of analyses) {
     const k = `${String(a.matchId)}:${a.perspectivePlayerSlot}`;

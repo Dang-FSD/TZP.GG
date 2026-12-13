@@ -42,6 +42,9 @@ export const ScoutingReportSchema = z.object({
   peakMmr: z.number().int().nullable(),
   league: z.string(),
   winratePct: z.number(),
+  recent20WinratePct: z.number().nullable().optional(),
+  recent20Games: z.number().int().optional(),
+  recentForm: z.array(z.enum(["W", "L"])).optional().default([]),
   totalGames: z.number().int(),
   mmrHistory: z.array(MmrHistoryPointSchema),
   smurfAssessment: z.object({

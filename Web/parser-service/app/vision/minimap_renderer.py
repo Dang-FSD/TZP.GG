@@ -15,6 +15,7 @@ from typing import Literal
 
 from PIL import Image, ImageDraw, ImageFont
 
+from app.core.extractor import location_hint_label
 from app.schemas.summary import DeterministicSummary, MajorEngagement
 from app.schemas.telemetry import ParsedReplayData, UnitDeathRecord
 
@@ -100,16 +101,16 @@ def _synthesize_fallback_deaths(
     """Generate deterministic spatial markers when a replay lacks raw (x, y) death coords."""
     opp_slot: Literal[1, 2] = 2 if perspective_slot == 1 else 1
     out: list[UnitDeathRecord] = []
-    # Anchor near map center or hinted quadrant
+    # Anchor near map center or hinted quadrant (stable code or localized label)
     cx, cy = 100.0, 100.0
-    hint = engagement.location_hint.lower()
-    if "north" in hint or "top" in hint:
+    hint = f"{engagement.location_hint} {engagement.location_hint_label or ''}".lower()
+    if "north" in hint or "top" in hint or "trên" in hint or "bắc" in hint:
         cy = 140.0
-    elif "south" in hint or "bottom" in hint:
+    elif "south" in hint or "bottom" in hint or "dưới" in hint or "nam" in hint:
         cy = 60.0
-    if "east" in hint or "right" in hint:
+    if "east" in hint or "right" in hint or "phải" in hint or "đông" in hint:
         cx = 140.0
-    elif "west" in hint or "left" in hint:
+    elif "west" in hint or "left" in hint or "trái" in hint or "tây" in hint:
         cx = 60.0
 
     p_count = max(2, min(10, engagement.player_lost_value // 150))
@@ -152,8 +153,14 @@ def render_single_engagement_png(
     deaths: list[UnitDeathRecord],
     all_deaths: list[UnitDeathRecord],
     perspective_slot: Literal[1, 2],
+    locale: Literal["vi", "en"] = "en",
 ) -> RenderedMinimapEngagement:
-    """Render a crisp 512x512 dark tactical minimap PNG for one major engagement."""
+    """Render a crisp 512x512 dark tactical minimap PNG for one major engagement.
+
+    All on-image text (`lost`, `Key Losses`, trade pill, footer) follows
+    `locale` (PY-L02); the stored `location_hint` code is never localized.
+    """
+    is_vi = locale == "vi"
     img = Image.new("RGBA", (IMAGE_SIZE, IMAGE_SIZE), BG_COLOR)
     draw = ImageDraw.Draw(img, "RGBA")
 
@@ -166,7 +173,10 @@ def render_single_engagement_png(
     draw.line([(0, 54), (IMAGE_SIZE, 54)], fill=(30, 41, 59, 255), width=2)
     header_left = f"{engagement.engagement_id}  @ {_fmt_mmss(engagement.start_sec)} - {_fmt_mmss(engagement.end_sec)}"
     draw.text((16, 10), header_left, fill=TEXT_PRIMARY, font=font_title)
-    draw.text((16, 32), f"{map_name}  |  {engagement.location_hint}", fill=TEXT_MUTED, font=font_small)
+    location_text = engagement.location_hint_label or location_hint_label(
+        engagement.location_hint, locale
+    )
+    draw.text((16, 32), f"{map_name}  |  {location_text}", fill=TEXT_MUTED, font=font_small)
 
     # Trade Ratio Pill (top-right)
     ratio = engagement.trade_ratio
@@ -174,7 +184,8 @@ def render_single_engagement_png(
     pill_color = (16, 185, 129, 45) if trade_good else (244, 63, 94, 45)
     pill_border = WIN_TRADE_COLOR if trade_good else LOSE_TRADE_COLOR
     draw.rounded_rectangle([365, 11, 496, 43], radius=8, fill=pill_color, outline=pill_border, width=1)
-    draw.text((378, 19), f"TRADE  {ratio:.2f}x", fill=pill_border, font=font_sub)
+    trade_label = "ĐỔI QUÂN" if is_vi else "TRADE"
+    draw.text((378, 19), f"{trade_label}  {ratio:.2f}x", fill=pill_border, font=font_sub)
 
     # Tactical Map Arena Box
     draw.rounded_rectangle(
@@ -274,7 +285,11 @@ def render_single_engagement_png(
     draw.ellipse([18, 443, 30, 455], fill=PLAYER_COLOR, outline=PLAYER_RING)
     draw.text(
         (36, 442),
-        f"{player_name[:16]} lost: {engagement.player_lost_value:,} res",
+        (
+            f"{player_name[:16]} mất: {engagement.player_lost_value:,} tài nguyên"
+            if is_vi
+            else f"{player_name[:16]} lost: {engagement.player_lost_value:,} res"
+        ),
         fill=TEXT_PRIMARY,
         font=font_sub,
     )
@@ -283,7 +298,11 @@ def render_single_engagement_png(
     draw.ellipse([268, 443, 280, 455], fill=OPP_COLOR, outline=OPP_RING)
     draw.text(
         (286, 442),
-        f"{opponent_name[:16]} lost: {engagement.opponent_lost_value:,} res",
+        (
+            f"{opponent_name[:16]} mất: {engagement.opponent_lost_value:,} tài nguyên"
+            if is_vi
+            else f"{opponent_name[:16]} lost: {engagement.opponent_lost_value:,} res"
+        ),
         fill=TEXT_PRIMARY,
         font=font_sub,
     )
@@ -292,9 +311,18 @@ def render_single_engagement_png(
         f"{unit} x{cnt}"
         for unit, cnt in sorted(engagement.key_units_lost.items(), key=lambda kv: kv[1], reverse=True)[:4]
     ]
-    units_str = ", ".join(top_units) if top_units else "Balanced skirmish losses"
-    draw.text((18, 472), f"Key Losses: {units_str}", fill=TEXT_MUTED, font=font_small)
-    draw.text((18, 490), "TZP.GG 2D Tactical Minimap  |  Yellow ring = clash centroid", fill=(100, 116, 139, 255), font=font_small)
+    if top_units:
+        units_str = ", ".join(top_units)
+    else:
+        units_str = "Thiệt hại cân bằng" if is_vi else "Balanced skirmish losses"
+    key_losses_label = "Quân bị hạ chủ lực" if is_vi else "Key Losses"
+    draw.text((18, 472), f"{key_losses_label}: {units_str}", fill=TEXT_MUTED, font=font_small)
+    footer_text = (
+        "TZP.GG Bản đồ chiến thuật 2D  |  Vòng vàng = tâm giao tranh"
+        if is_vi
+        else "TZP.GG 2D Tactical Minimap  |  Yellow ring = clash centroid"
+    )
+    draw.text((18, 490), footer_text, fill=(100, 116, 139, 255), font=font_small)
 
     buf = io.BytesIO()
     img.convert("RGB").save(buf, format="PNG", optimize=True)
@@ -320,6 +348,7 @@ def render_engagement_minimaps(
     summary: DeterministicSummary,
     perspective_slot: Literal[1, 2],
     max_engagements: int = 2,
+    locale: Literal["vi", "en"] = "en",
 ) -> list[RenderedMinimapEngagement]:
     """Render 2D minimap PNGs for the top 1-2 largest engagements in the replay."""
     engagements = summary.layer3_snowball_analysis.major_engagements
@@ -351,6 +380,7 @@ def render_engagement_minimaps(
                 deaths=window_deaths,
                 all_deaths=parsed.unit_deaths,
                 perspective_slot=perspective_slot,
+                locale=locale,
             )
         )
     return rendered

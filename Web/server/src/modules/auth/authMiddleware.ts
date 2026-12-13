@@ -51,7 +51,14 @@ export function requireAuth(req: Request, res: Response, next: NextFunction): vo
   try {
     req.user = jwt.verify(token, env.JWT_SECRET) as AuthUserPayload;
     next();
-  } catch {
+  } catch (err) {
+    if (err instanceof Error && (err as { name?: string }).name === "TokenExpiredError") {
+      res.status(401).json({
+        error: "SESSION_EXPIRED",
+        message: "Session expired or invalid token.",
+      });
+      return;
+    }
     res.status(401).json({ error: "INVALID_TOKEN", message: "Session expired or invalid token." });
   }
 }
@@ -61,8 +68,12 @@ export function optionalAuth(req: Request, _res: Response, next: NextFunction): 
   if (header?.startsWith("Bearer ")) {
     try {
       req.user = jwt.verify(header.slice(7), env.JWT_SECRET) as AuthUserPayload;
-    } catch {
-      // Ignore invalid token on optional endpoints
+    } catch (err) {
+      // Ignore invalid token on optional endpoints, but keep a diagnostic trail.
+      console.warn(
+        "[TZP.GG Auth] Optional auth token rejected:",
+        err instanceof Error ? err.message : err,
+      );
     }
   }
   next();
@@ -155,7 +166,14 @@ export async function requireUserOrAgentUpload(
   try {
     req.user = jwt.verify(rawToken, env.JWT_SECRET) as AuthUserPayload;
     next();
-  } catch {
+  } catch (err) {
+    if (err instanceof Error && (err as { name?: string }).name === "TokenExpiredError") {
+      res.status(401).json({
+        error: "SESSION_EXPIRED",
+        message: "Session expired or invalid token.",
+      });
+      return;
+    }
     res.status(401).json({ error: "INVALID_TOKEN", message: "Session expired or invalid token." });
   }
 }

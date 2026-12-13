@@ -1,0 +1,45 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512" fill="none">
+  <defs>
+    <linearGradient id="tzpBg" x1="0" y1="0" x2="512" y2="512" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#0EA5E9" />
+      <stop offset="50%" stop-color="#6366F1" />
+      <stop offset="100%" stop-color="#9333EA" />
+    </linearGradient>
+    <linearGradient id="tzpGloss" x1="64" y1="0" x2="320" y2="340" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.28" />
+      <stop offset="55%" stop-color="#FFFFFF" stop-opacity="0.04" />
+      <stop offset="100%" stop-color="#FFFFFF" stop-opacity="0" />
+    </linearGradient>
+    <linearGradient id="tzpStroke" x1="0" y1="0" x2="512" y2="512" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#7DD3FC" stop-opacity="0.7" />
+      <stop offset="50%" stop-color="#A5B4FC" stop-opacity="0.35" />
+      <stop offset="100%" stop-color="#D8B4FE" stop-opacity="0.6" />
+    </linearGradient>
+    <filter id="textShadow" x="60" y="160" width="400" height="210" filterUnits="userSpaceOnUse" color-interpolation-filters="sRGB">
+      <feDropShadow dx="0" dy="8" stdDeviation="10" flood-color="#090D16" flood-opacity="0.38" />
+    </filter>
+  </defs>
+
+  <!-- Rounded Square Base -->
+  <rect x="8" y="8" width="496" height="496" rx="112" fill="url(#tzpBg)" />
+
+  <!-- Subtle Esports Corner Tech Accents -->
+  <path d="M52 132 V86 C52 67 67 52 86 52 H132" stroke="#FFFFFF" stroke-opacity="0.22" stroke-width="4" stroke-linecap="round" />
+  <path d="M460 380 V426 C460 445 445 460 426 460 H380" stroke="#FFFFFF" stroke-opacity="0.22" stroke-width="4" stroke-linecap="round" />
+
+  <!-- Top Gloss Sheen -->
+  <rect x="8" y="8" width="496" height="496" rx="112" fill="url(#tzpGloss)" />
+
+  <!-- Crisp Inner Rim -->
+  <rect x="12" y="12" width="488" height="488" rx="108" stroke="url(#tzpStroke)" stroke-width="4" />
+
+  <!-- Geometric Bold TZP Monogram (Font-Independent Vector Paths) -->
+  <g filter="url(#textShadow)" fill="#FFFFFF">
+    <!-- T -->
+    <path d="M88 182 H194 V216 H159 V330 H123 V216 H88 Z" />
+    <!-- Z -->
+    <path d="M204 182 H306 V212 L246 298 H306 V330 H204 V300 L264 214 H204 Z" />
+    <!-- P -->
+    <path fill-rule="evenodd" d="M322 182 H376 A47 47 0 0 1 376 276 H358 V330 H322 Z M358 212 H374 A17 17 0 0 1 374 246 H358 Z" />
+  </g>
+</svg>

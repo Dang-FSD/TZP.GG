@@ -13,10 +13,20 @@ class BuildEvent(BaseModel):
     """A single building, unit, or upgrade started/completed in the early/mid game."""
 
     sec: int = Field(ge=0)
+    completed_sec: int | None = None
     supply: int = Field(ge=0, default=0)
     name: str
     category: Literal["building", "unit", "upgrade", "worker"] = "building"
     is_completed: bool = False
+    x: float | None = None
+    y: float | None = None
+
+
+class UpgradeEvent(BaseModel):
+    """A completed gameplay upgrade recorded from tracker events (Faster speed sec)."""
+
+    sec: int = Field(ge=0)
+    name: str
 
 
 class SupplyBlockInterval(BaseModel):
@@ -69,6 +79,9 @@ class UnitDeathRecord(BaseModel):
     gas_cost: int = Field(ge=0, default=0)
     x: float | None = None
     y: float | None = None
+    cluster_x: float | None = None
+    cluster_y: float | None = None
+    include_on_minimap: bool = True
 
     @property
     def total_cost(self) -> int:
@@ -91,8 +104,16 @@ class PlayerTelemetry(BaseModel):
     macro_mechanic_efficiency_pct: float | None = None
     timeline: list[TelemetryPoint] = Field(default_factory=list)
     build_order: list[BuildEvent] = Field(default_factory=list)
+    upgrades: list[UpgradeEvent] = Field(default_factory=list)
+    expansion_timings: dict[str, int] = Field(default_factory=dict)
+    main_base_xy: tuple[float, float] | None = None
     supply_blocks: list[SupplyBlockInterval] = Field(default_factory=list)
     worker_production_timestamps: list[int] = Field(default_factory=list)
+    workers_killed_by_opp_before_4m30: int = 0
+    workers_killed_by_opp_before_5m: int = 0
+    workers_killed_by_opp_6_to_12m: int = 0
+    townhalls_destroyed_by_opp: int = 0
+    tech_structures_destroyed_by_opp: int = 0
 
 
 class ParsedReplayData(BaseModel):

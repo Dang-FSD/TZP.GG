@@ -18,9 +18,11 @@ from app.schemas.ai_report import (
     KeyStrength,
     KeyTimestampNote,
     PillarScores,
+    PositioningCritique,
     PrimaryDrill,
     RootCauseLink,
 )
+from app.vision.minimap_renderer import RenderedMinimapEngagement
 from tests.test_pipeline import _make_sample_tvz_macro_replay
 
 
@@ -89,6 +91,7 @@ def test_constructive_prompt_and_fast_thinking_budget():
     assert "positive_highlights" in vi_prompt
     assert "nghiêm trọng" in vi_prompt  # explicitly listed as banned harsh language
     assert "positive_highlights" in en_prompt
+    assert "LANGUAGE LOCK" in en_prompt
 
     cfg = _build_generate_config(locale="vi", thinking_budget=0)
     assert cfg.thinking_config is not None
@@ -127,6 +130,72 @@ def test_post_validator_catches_hallucinated_fault_id_and_timestamps():
     assert "51" in synced_report.primary_drill.next_games_goal
     assert "45" not in synced_report.primary_drill.next_games_goal
     assert any("next_games_goal" in w for w in sync_warnings)
+
+
+def test_missing_positioning_critique_uses_localized_rule_based_fallback():
+    summary = build_deterministic_summary(_make_sample_tvz_macro_replay(), perspective_slot=1)
+    minimap = RenderedMinimapEngagement(
+        engagement_id="E1",
+        timestamp_sec=240,
+        end_sec=270,
+        png_bytes=b"",
+        png_base64="",
+        trade_ratio=1.5,
+        player_lost_value=100,
+        opponent_lost_value=150,
+        top_units_lost=[],
+        location_hint="",
+        death_points_count=4,
+    )
+    report = _sample_ai_report().model_copy(update={"positioning_critique": []})
+
+    en_report, _ = validate_and_sanitize_report(
+        report, summary, locale="en", minimap_images=[minimap]
+    )
+    vi_report, _ = validate_and_sanitize_report(
+        report, summary, locale="vi", minimap_images=[minimap]
+    )
+
+    assert en_report.positioning_critique[0].verdict.startswith("E1 produced")
+    assert "Trước lần giao tranh" not in en_report.positioning_critique[0].improvement_tip
+    assert "E1 có tỷ lệ" in vi_report.positioning_critique[0].verdict
+    assert "Trước lần giao tranh" in vi_report.positioning_critique[0].improvement_tip
+
+
+def test_existing_positioning_critique_is_not_duplicated():
+    summary = build_deterministic_summary(_make_sample_tvz_macro_replay(), perspective_slot=1)
+    minimap = RenderedMinimapEngagement(
+        engagement_id="E1",
+        timestamp_sec=240,
+        end_sec=270,
+        png_bytes=b"",
+        png_base64="",
+        trade_ratio=1.0,
+        player_lost_value=100,
+        opponent_lost_value=100,
+        top_units_lost=[],
+        location_hint="",
+        death_points_count=4,
+    )
+    report = _sample_ai_report().model_copy(
+        update={
+            "positioning_critique": [
+                PositioningCritique(
+                    engagement_id="E1",
+                    timestamp_sec=245,
+                    verdict="Good trade.",
+                    formation_note="The army was spread.",
+                    improvement_tip="Keep scouting.",
+                )
+            ]
+        }
+    )
+
+    sanitized, _ = validate_and_sanitize_report(
+        report, summary, locale="en", minimap_images=[minimap]
+    )
+
+    assert len(sanitized.positioning_critique) == 1
 
 
 def test_fastapi_health_and_internal_auth_and_coach():

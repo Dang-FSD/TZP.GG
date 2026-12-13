@@ -1,0 +1,31 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 320" width="1200" height="320" fill="none">
+  <defs>
+    <linearGradient id="wmDarkBg" x1="36" y1="36" x2="284" y2="284" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#0EA5E9" />
+      <stop offset="50%" stop-color="#6366F1" />
+      <stop offset="100%" stop-color="#9333EA" />
+    </linearGradient>
+    <linearGradient id="wmDarkGloss" x1="56" y1="36" x2="210" y2="220" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.28" />
+      <stop offset="100%" stop-color="#FFFFFF" stop-opacity="0" />
+    </linearGradient>
+    <linearGradient id="ggAccent" x1="650" y1="90" x2="940" y2="220" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#38BDF8" />
+      <stop offset="100%" stop-color="#818CF8" />
+    </linearGradient>
+  </defs>
+
+  <!-- Left Icon Mark (248x248) -->
+  <rect x="36" y="36" width="248" height="248" rx="56" fill="url(#wmDarkBg)" />
+  <rect x="36" y="36" width="248" height="248" rx="56" fill="url(#wmDarkGloss)" />
+  <rect x="38" y="38" width="244" height="244" rx="54" stroke="#FFFFFF" stroke-opacity="0.25" stroke-width="3" />
+  <g transform="translate(36 36) scale(0.484375)" fill="#FFFFFF">
+    <path d="M88 182 H194 V216 H159 V330 H123 V216 H88 Z" />
+    <path d="M204 182 H306 V212 L246 298 H306 V330 H204 V300 L264 214 H204 Z" />
+    <path fill-rule="evenodd" d="M322 182 H376 A47 47 0 0 1 376 276 H358 V330 H322 Z M358 212 H374 A17 17 0 0 1 374 246 H358 Z" />
+  </g>
+
+  <!-- Wordmark Text for Dark Backgrounds -->
+  <text x="332" y="182" font-family="Inter, Segoe UI, system-ui, -apple-system, sans-serif" font-size="132" font-weight="900" letter-spacing="-4" fill="#FFFFFF">TZP<tspan fill="url(#ggAccent)">.GG</tspan></text>
+  <text x="338" y="236" font-family="Inter, Segoe UI, system-ui, -apple-system, sans-serif" font-size="28" font-weight="700" letter-spacing="5.5" fill="#94A3B8">STARCRAFT II ANALYSIS PLATFORM</text>
+</svg>

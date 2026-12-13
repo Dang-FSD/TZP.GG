@@ -30,6 +30,7 @@ export const Sc2ProfileSchema = z.object({
   profileId: z.string(),
   characterName: z.string(),
   sc2PulseCharId: z.number().int().nullable().optional(),
+  idSource: z.enum(["blizzard", "sc2pulse"]).optional(),
   mainRace: RaceSchema.default("Random"),
   currentMmr: z.number().int().nullable().optional(),
   currentLeague: z.string().nullable().optional(),
@@ -100,6 +101,35 @@ export const TrendPointSchema = z.object({
   apm: z.number(),
 });
 export type TrendPointDTO = z.infer<typeof TrendPointSchema>;
+
+/**
+ * A2 "Today's grind" recap. Every field is optional so older stats payloads and
+ * clients that do not compute the recap keep validating unchanged.
+ */
+export const SessionRecapSchema = z.object({
+  date: z.string().optional(),
+  gamesPlayed: z.number().int().min(0).optional(),
+  wins: z.number().int().min(0).optional(),
+  losses: z.number().int().min(0).optional(),
+  winratePct: z.number().min(0).max(100).optional(),
+  mmrStart: z.number().int().nullable().optional(),
+  mmrEnd: z.number().int().nullable().optional(),
+  mmrDelta: z.number().int().optional(),
+  currentMmr: z.number().int().nullable().optional(),
+  streak: z
+    .object({
+      type: z.enum(["W", "L", "N"]),
+      count: z.number().int().min(0),
+    })
+    .optional(),
+  avgSq: z.number().optional(),
+  avgApm: z.number().optional(),
+  bestMatchup: z.string().nullable().optional(),
+  summaryVi: z.string().optional(),
+  summaryEn: z.string().optional(),
+  updatedAt: z.string().optional(),
+});
+export type SessionRecapDTO = z.infer<typeof SessionRecapSchema>;
 
 export const RecentLadderMatchSchema = z.object({
   id: z.string(),
@@ -191,6 +221,7 @@ export const ProfileStatsSchema = z.object({
   archetypeBreakdown: z.array(ArchetypeStatSchema),
   trendSeries: z.array(TrendPointSchema),
   recentMatches: z.array(RecentLadderMatchSchema).default([]),
+  sessionRecap: SessionRecapSchema.optional(),
   updatedAt: z.string(),
 });
 export type ProfileStatsDTO = z.infer<typeof ProfileStatsSchema>;

@@ -12,8 +12,8 @@ from google import genai
 from google.genai import errors as genai_errors
 from google.genai import types
 
-from app.config import get_settings
-from app.schemas.ai_report import AICoachReport
+from app.config import get_gemini_fallback_models, get_settings
+from app.schemas.ai_report import AICoachReport, PositioningCritique
 from app.schemas.summary import DeterministicSummary
 from app.vision.minimap_renderer import RenderedMinimapEngagement
 
@@ -33,7 +33,7 @@ class CoachGenerationResult:
     validation_warnings: list[str]
 
 
-def build_system_instruction(locale: Literal["vi", "en"] = "vi") -> str:
+def build_system_instruction(locale: Literal["vi", "en"] = "en") -> str:
     """Build strict anti-hallucination & constructive-coaching system instructions."""
     if locale == "vi":
         lang_directive = (
@@ -51,12 +51,29 @@ def build_system_instruction(locale: Literal["vi", "en"] = "vi") -> str:
             "'catastrophic', 'terrible', 'awful', or 'severe failure'. Frame mistakes as actionable growth areas."
         )
 
+    if locale == "vi":
+        confidence_directive = (
+            "11. METRIC CONFIDENCE LANGUAGE: Respect `metric_confidence` in the input JSON. "
+            "Metrics tagged `exact` may be stated directly. For any metric tagged `estimated`, "
+            "ALWAYS use hedged/directional phrasing such as 'ước tính khoảng...' or 'có dấu hiệu...' "
+            "and NEVER assert it as an exact count.\n"
+        )
+    else:
+        confidence_directive = (
+            "11. METRIC CONFIDENCE LANGUAGE: Respect `metric_confidence` in the input JSON. "
+            "Metrics tagged `exact` may be stated directly. For any metric tagged `estimated`, "
+            "ALWAYS use hedged/directional phrasing such as 'estimated around...' or 'shows signs of...' "
+            "and NEVER assert it as an exact count.\n"
+        )
+
     return (
         "You are an encouraging Grandmaster StarCraft II Coach for TZP.GG.\n"
         "You receive a 100% deterministic JSON summary extracted by our replay parser.\n\n"
         "CONSTRUCTIVE COACHING & ANTI-HALLUCINATION RULES:\n"
         "1. NEVER invent timestamps, unit counts, worker numbers, or events not present in the input JSON.\n"
-        "2. ALWAYS recognize effort and concrete successes FIRST using `positive_highlights` to populate `strengths` (1-3 items).\n"
+        "2. ALWAYS recognize effort and concrete successes FIRST using `positive_highlights` to populate `strengths` (1-3 items). "
+        "Earned post-game `badges` in the summary are deterministic facts: you may praise them in `strengths` "
+        "(e.g. CLEAN_SUPPLY, WORKER_ENGINE, ZERO_FLOAT, TRADE_MASTER), but NEVER invent or praise a badge that is not listed.\n"
         "3. WIN vs LOSS framing for `headline_verdict`:\n"
         "   - If `match_context.player.result == 'Win'`, FIRST celebrate what won the game (e.g., strong pressure, great trade ratio, superior Spending Quotient), then gently note 1-2 opportunities to polish the snowball even faster.\n"
         "   - If `Loss`, acknowledge a clear bright spot before smoothly introducing the earliest root habit to refine.\n"
@@ -75,12 +92,91 @@ def build_system_instruction(locale: Literal["vi", "en"] = "vi") -> str:
         "8. MULTIMODAL 2D MINIMAP VISION: When 2D engagement minimap PNG image(s) are attached "
         "(cyan dots = player lost units, coral/red dots = opponent lost units, yellow ring = clash center), "
         "populate `positioning_critique` with ONE item per attached engagement (`E1`, `E2`) evaluating "
-        "army spread, clumping vs concave, flank angle, and a concrete positioning tip in the requested language.\n"
+        "army spread, clumping vs concave, flank angle, and a concrete positioning tip in the requested language "
+        "(calibrated strictly to `COACHING_PEDAGOGY_TIER`).\n"
         "9. ONE-SIDED MATCH OBJECTIVITY: If `estimated_performance_rank.one_sided_match` is `true`, "
         "still celebrate the player's clean execution FIRST, but stay grounded and explicitly remind them "
         "not to overlook foundational Macro habits (Supply Block %, worker cadence, floating minerals) that "
         "stronger evenly-matched opponents would punish.\n"
-        f"10. {lang_directive}"
+        "10. PEDAGOGICAL RANK TIERING: Strictly obey the `COACHING_PEDAGOGY_TIER` constraints in the user prompt "
+        "when selecting `primary_drill.metric_key` and framing micro/positioning recommendations.\n"
+        f"{confidence_directive}"
+        "12. LANGUAGE LOCK: Write every human-readable string in every report field in the requested language, "
+        "including key_timestamps labels and notes, positioning_critique, strengths, verdicts, drills, and tips. "
+        "Do not leave Vietnamese prose in English reports or English prose in Vietnamese reports. Only canonical "
+        "StarCraft II terms, proper names, identifiers, and numeric values may remain unchanged.\n"
+        f"13. {lang_directive}"
+    )
+
+
+_RANK_TIER_INDEX: dict[str, int] = {
+    "Bronze": 0,
+    "Silver": 1,
+    "Gold": 2,
+    "Platinum": 3,
+    "Diamond": 4,
+    "Master": 5,
+    "Grandmaster": 6,
+}
+
+
+def _parse_rank_tier_index(rank_label: str | None) -> int | None:
+    if not rank_label:
+        return None
+    token = rank_label.strip().split()[0].capitalize()
+    return _RANK_TIER_INDEX.get(token)
+
+
+def resolve_coaching_pedagogy_tier(summary: DeterministicSummary) -> Literal[1, 2, 3]:
+    """Resolve SC2-B07 coaching pedagogy tier (1/2/3) from min(player.league, macro_rank.tier)."""
+    est = summary.estimated_performance_rank
+    macro_idx = _parse_rank_tier_index(est.macro_rank.tier)
+    if macro_idx is None:
+        macro_idx = 5 if est.macro_score >= 88 else (3 if est.macro_score >= 60 else 2)
+    else:
+        if est.macro_score < 60:
+            macro_idx = min(macro_idx, 2)
+        elif est.macro_score < 88:
+            macro_idx = min(macro_idx, 4)
+
+    league_idx = _parse_rank_tier_index(summary.match_context.player.league)
+    effective_idx = min(league_idx, macro_idx) if league_idx is not None else macro_idx
+
+    if effective_idx <= 2:
+        return 1
+    if effective_idx <= 4:
+        return 2
+    return 3
+
+
+def _build_pedagogy_tier_block(summary: DeterministicSummary) -> str:
+    tier = resolve_coaching_pedagogy_tier(summary)
+    est = summary.estimated_performance_rank
+    league = summary.match_context.player.league
+    macro_tier = est.macro_rank.tier
+    if tier == 1:
+        return (
+            f"COACHING_PEDAGOGY_TIER=TIER_1 (Bronze-Gold | player.league={league}, "
+            f"macro_rank={macro_tier}, macro_score={est.macro_score}): "
+            "STRICTLY lock `primary_drill.metric_key` to ONE of: "
+            "`supply_block_before_6m_sec`, `workers_at_5m`, or `avg_unspent_minerals_early`. "
+            "FORBIDDEN: Do NOT recommend multi-prong drop, spellcaster micro, or complex kiting. "
+            "Keep `positioning_critique` strictly basic (spread army into one wide line before A-move, "
+            "avoid funneling single-file through narrow chokes).\n"
+        )
+    if tier == 2:
+        return (
+            f"COACHING_PEDAGOGY_TIER=TIER_2 (Platinum-Diamond | player.league={league}, "
+            f"macro_rank={macro_tier}, macro_score={est.macro_score}): "
+            "Unlock `workers_at_7m` (3rd-base saturation) and `spending_quotient` alongside Tier 1 drills. "
+            "Emphasize syncing upgrade timings (+1/+1, Stim/Blink/Speed) with pushes, "
+            "acting on 02:00/04:00 Scout reads, and setting up high-ground or Concave fights.\n"
+        )
+    return (
+        f"COACHING_PEDAGOGY_TIER=TIER_3 (Master+ | player.league={league}, "
+        f"macro_rank={macro_tier}, macro_score={est.macro_score}): "
+        "Emphasize `macro_mechanic_efficiency_pct` (>88%), tempo transitions, preserving "
+        "spellcasters and high-value core units, multi-angle Flank setups, and keeping unspent float <200.\n"
     )
 
 
@@ -97,6 +193,28 @@ def build_user_prompt(summary: DeterministicSummary) -> str:
             "Acknowledge the win constructively, then stay objective and focus coaching on foundational Macro habits "
             "(supply blocks, worker pace, unspent minerals) rather than over-praising easy combat trades.\n"
         )
+    pedagogy_block = _build_pedagogy_tier_block(summary)
+    estimated_keys = sorted(
+        key for key, conf in summary.metric_confidence.items() if conf == "estimated"
+    )
+    if estimated_keys:
+        confidence_block = (
+            f"METRIC_CONFIDENCE_RULE: The following metrics are `estimated` ({', '.join(estimated_keys)}): "
+            "use hedged/directional wording ('ước tính khoảng...' / 'estimated around...') "
+            "instead of exact absolute counts.\n"
+        )
+    else:
+        confidence_block = (
+            "METRIC_CONFIDENCE_RULE: For any metric tagged `estimated` in `metric_confidence`, "
+            "use hedged/directional wording ('ước tính khoảng...' / 'estimated around...') "
+            "instead of exact absolute counts.\n"
+        )
+    badge_codes = [badge.code for badge in summary.badges]
+    badges_block = (
+        "POST_GAME_BADGES (deterministic facts, may be praised in `strengths`): "
+        + (", ".join(badge_codes) if badge_codes else "(none earned this match)")
+        + ". Never claim a badge that is not listed here.\n"
+    )
     return (
         "Analyze the following StarCraft II match deterministic summary and produce the "
         "structured constructive coaching report strictly matching the required JSON schema.\n"
@@ -104,7 +222,10 @@ def build_user_prompt(summary: DeterministicSummary) -> str:
         f"micro_score={est.micro_score} ({est.micro_rank.display_label}), "
         f"overall_score={est.overall_score} ({est.overall_rank.display_label}). "
         f"Your `overall_score` MUST be between {lo_bound} and {hi_bound} (±5 of deterministic overall_score).\n"
+        f"{pedagogy_block}"
+        f"{confidence_block}"
         f"{one_sided_block}"
+        f"{badges_block}"
         "PRIMARY DRILL RULE: Ensure the numeric threshold mentioned in `primary_drill.next_games_goal` "
         "matches `primary_drill.target_value` exactly.\n\n"
         f"MATCH_SUMMARY_JSON:\n{compact_json}"
@@ -125,9 +246,54 @@ def _score_to_grade(score: int) -> Literal["S", "A", "B", "C", "D", "F"]:
     return "F"
 
 
+def _fallback_positioning_critique(
+    minimap: RenderedMinimapEngagement,
+    locale: Literal["vi", "en"],
+) -> dict[str, object]:
+    """Create a localized, fact-limited critique when Gemini omits an attached minimap."""
+    if locale == "vi":
+        if minimap.trade_ratio >= 1.25:
+            verdict = f"{minimap.engagement_id} có tỷ lệ trao đổi quân thuận lợi ({minimap.trade_ratio:.2f}x)."
+        elif minimap.trade_ratio <= 0.75:
+            verdict = f"{minimap.engagement_id} có tỷ lệ trao đổi quân bất lợi ({minimap.trade_ratio:.2f}x)."
+        else:
+            verdict = f"{minimap.engagement_id} có tỷ lệ trao đổi quân cân bằng ({minimap.trade_ratio:.2f}x)."
+        formation_note = (
+            f"Bản đồ ghi nhận {minimap.death_points_count} vị trí quân bị hạ; "
+            "dữ liệu này không đủ để kết luận chính xác về góc đánh hay đội hình."
+        )
+        improvement_tip = (
+            "Trước lần giao tranh tương tự, hãy dàn quân qua nhiều hướng và kiểm tra vị trí các đơn vị chủ lực."
+        )
+    else:
+        if minimap.trade_ratio >= 1.25:
+            verdict = f"{minimap.engagement_id} produced a favorable trade ({minimap.trade_ratio:.2f}x)."
+        elif minimap.trade_ratio <= 0.75:
+            verdict = f"{minimap.engagement_id} produced an unfavorable trade ({minimap.trade_ratio:.2f}x)."
+        else:
+            verdict = f"{minimap.engagement_id} produced an even trade ({minimap.trade_ratio:.2f}x)."
+        formation_note = (
+            f"The minimap records {minimap.death_points_count} unit-death locations; "
+            "that alone is not enough to confirm a flank or concave."
+        )
+        improvement_tip = (
+            "Before a similar fight, spread the army across multiple angles and check the position of key units."
+        )
+
+    return {
+        "engagement_id": minimap.engagement_id,
+        "timestamp_sec": minimap.timestamp_sec,
+        "verdict": verdict,
+        "formation_note": formation_note,
+        "improvement_tip": improvement_tip,
+    }
+
+
 def validate_and_sanitize_report(
     report: AICoachReport,
     summary: DeterministicSummary,
+    locale: Literal["vi", "en"] = "en",
+    minimap_images: list[RenderedMinimapEngagement] | None = None,
 ) -> tuple[AICoachReport, list[str]]:
     """Deterministically verify Gemini output against ground-truth match facts."""
     warnings: list[str] = []
@@ -234,6 +400,18 @@ def validate_and_sanitize_report(
         updated_pos.timestamp_sec = min(updated_pos.timestamp_sec, duration)
         sanitized_pos.append(updated_pos)
 
+    existing_engagements = {item.engagement_id for item in sanitized_pos}
+    for minimap in minimap_images or []:
+        if minimap.engagement_id not in existing_engagements:
+            fallback = _fallback_positioning_critique(minimap, locale)
+            sanitized_pos.append(
+                PositioningCritique.model_validate(fallback)
+            )
+            warnings.append(
+                f"Generated localized rule-based positioning critique for {minimap.engagement_id}."
+            )
+    sanitized_pos.sort(key=lambda item: item.timestamp_sec)
+
     sanitized = report.model_copy(
         update={
             "overall_score": synced_score,
@@ -269,6 +447,44 @@ def _build_generate_config(
     return types.GenerateContentConfig(**kwargs)
 
 
+def _error_status_code(exc: BaseException) -> int | None:
+    for attr in ("code", "status_code", "status"):
+        value = getattr(exc, attr, None)
+        if isinstance(value, int):
+            return value
+    return None
+
+
+def is_model_fallback_error(exc: BaseException) -> bool:
+    """True for errors where trying the next Gemini model makes sense (PY-E05).
+
+    Covers HTTP 429 (quota / RESOURCE_EXHAUSTED), HTTP 404 and any
+    ``not found`` / ``not_found`` model error, whatever exception type the
+    SDK (or a test double) raises.
+    """
+    status = _error_status_code(exc)
+    if status in (429, 404):
+        return True
+    text = f"{type(exc).__name__} {exc}".lower()
+    status_text = str(status) if status is not None else ""
+    return any(
+        marker in text or marker in status_text
+        for marker in (
+            "429",
+            "404",
+            "not found",
+            "not_found",
+            "model_not_found",
+            "resource_exhausted",
+            "quota",
+        )
+    )
+
+
+# Backwards-friendly alias.
+_is_model_fallback_error = is_model_fallback_error
+
+
 def generate_ai_coach_report(
     summary: DeterministicSummary,
     locale: Literal["vi", "en"] | None = None,
@@ -286,14 +502,19 @@ def generate_ai_coach_report(
 
     active_locale = locale or settings.default_locale
     primary_model = model_override or settings.gemini_model
-    fallback_models = [
-        m
-        for m in (primary_model, "gemini-3.1-flash-lite", "gemini-3.5-flash-lite")
-        if m
-    ]
-    # Preserve order while deduplicating
-    candidate_models = list(dict.fromkeys(fallback_models))
+    # Fallback sequence comes from GEMINI_FALLBACK_MODELS (settings), with the
+    # primary model first; order preserved while deduplicating.
+    candidate_models = list(
+        dict.fromkeys(m for m in (primary_model, *get_gemini_fallback_models(settings)) if m)
+    )
     max_attempts = max(1, settings.gemini_max_retries)
+    total_budget_ms = int(getattr(settings, "gemini_total_budget_ms", 0) or 0)
+    started_at = time.monotonic()
+
+    def _budget_exhausted() -> bool:
+        if total_budget_ms <= 0:
+            return False
+        return (time.monotonic() - started_at) * 1000.0 > total_budget_ms
 
     client = genai.Client(
         api_key=api_key,
@@ -324,8 +545,14 @@ def generate_ai_coach_report(
         contents = parts
 
     for candidate in candidate_models:
+        if response is not None or _budget_exhausted():
+            break
         thinking_budget: int | None = settings.gemini_thinking_budget
+        move_to_next_model = False
         for attempt in range(1, max_attempts + 1):
+            if attempt > 1 and _budget_exhausted():
+                move_to_next_model = True
+                break
             try:
                 response = client.models.generate_content(
                     model=candidate,
@@ -348,10 +575,27 @@ def generate_ai_coach_report(
                     thinking_budget = None
                     last_exc = exc
                     continue
+                if is_model_fallback_error(exc):
+                    logger.warning(
+                        "Gemini model %s unavailable/quota (%s); trying next fallback model.",
+                        candidate,
+                        exc,
+                    )
+                    last_exc = exc
+                    move_to_next_model = True
+                    break
                 raise AICoachError(f"Gemini API client error: {exc}") from exc
             except Exception as exc:  # noqa: BLE001 - retry transient timeouts/5xx
                 last_exc = exc
-                if attempt < max_attempts:
+                if is_model_fallback_error(exc):
+                    logger.warning(
+                        "Gemini model %s unavailable/quota (%s); trying next fallback model.",
+                        candidate,
+                        exc,
+                    )
+                    move_to_next_model = True
+                    break
+                if attempt < max_attempts and not _budget_exhausted():
                     backoff_s = min(3.0, 0.8 * attempt)
                     logger.warning(
                         "Gemini call (%s) attempt %d/%d failed (%s); retrying in %.1fs.",
@@ -364,11 +608,19 @@ def generate_ai_coach_report(
                     time.sleep(backoff_s)
         if response is not None:
             break
-        logger.warning(
-            "Gemini model %s exhausted retries (%s); trying next fallback model if available.",
-            candidate,
-            last_exc,
-        )
+        if not _budget_exhausted():
+            logger.warning(
+                "Gemini model %s exhausted retries (%s); trying next fallback model if available.",
+                candidate,
+                last_exc,
+            )
+        elif move_to_next_model:
+            logger.warning(
+                "Gemini total budget %sms exhausted after model %s (%s).",
+                total_budget_ms,
+                candidate,
+                last_exc,
+            )
 
     if response is None:
         raise AICoachError(f"Gemini API failed after {max_attempts} attempt(s): {last_exc}")
@@ -380,7 +632,12 @@ def generate_ai_coach_report(
     else:
         raise AICoachError("Gemini returned an empty response payload.")
 
-    validated_report, warnings = validate_and_sanitize_report(raw_report, summary)
+    validated_report, warnings = validate_and_sanitize_report(
+        raw_report,
+        summary,
+        locale=active_locale,
+        minimap_images=minimap_images,
+    )
     if warnings:
         logger.warning("AI Coach post-validation applied %d fix(es): %s", len(warnings), warnings)
 

@@ -9,7 +9,11 @@ import { bnetRedirectUri, env, hasBnetOAuthConfig } from "../../config/env.js";
 import { AgentPairingModel } from "../../models/AgentPairing.js";
 import { UserModel, type IAgentToken, type ISc2Profile } from "../../models/User.js";
 import { emitAgentConnectionChanged } from "../../realtime/socket.js";
-import { claimMatchesAndMergeGuest, syncFullUserProfile } from "../profile/profileSyncService.js";
+import {
+  claimMatchesAndMergeGuest,
+  resolveProfileIdSource,
+  syncFullUserProfile,
+} from "../profile/profileSyncService.js";
 import { searchSc2PulseCharacters } from "../scouting/scoutingService.js";
 import {
   generateScopedAgentToken,
@@ -25,6 +29,18 @@ const AGENT_OFFLINE_THRESHOLD_MS = 90 * 1000;
 
 /** In-memory OAuth CSRF state tokens (5 min TTL) */
 const oauthStates = new Map<string, number>();
+
+/** Whether an OAuth `state` is pending and unexpired (used by the callback for the CSRF check). */
+export function isValidOAuthState(state: string): boolean {
+  if (!state) return false;
+  const exp = oauthStates.get(state);
+  if (exp === undefined) return false;
+  if (exp <= Date.now()) {
+    oauthStates.delete(state);
+    return false;
+  }
+  return true;
+}
 
 export function generatePairingCode(): string {
   const bytes = crypto.randomBytes(6);
@@ -46,6 +62,61 @@ export function serializeAgentDevice(token: IAgentToken): AgentDeviceDTO {
     status: computedState,
     lastSeenAt: new Date(token.lastSeenAt).toISOString(),
     createdAt: new Date(token.createdAt).toISOString(),
+  };
+}
+
+/** A drill is only "active" when it has both metricKey and title (never an empty stub). */
+export interface ActiveDrillView {
+  title: string;
+  metricKey: string;
+  targetValue: number;
+  howToPractice: string;
+  nextGamesGoal: string;
+  remainingGames: number;
+  history: Array<Record<string, unknown>>;
+}
+
+/** Serialize SC2 profiles for auth responses without Mongoose `_id`/`__v` internals. */
+export function serializeSc2Profiles(profiles: unknown) {
+  if (!Array.isArray(profiles)) return [];
+  return profiles.map((raw) => {
+    const p = raw as ISc2Profile;
+    return {
+      region: p.region,
+      realm: p.realm,
+      profileId: String(p.profileId ?? ""),
+      characterName: p.characterName,
+      sc2PulseCharId: p.sc2PulseCharId ?? null,
+      idSource: resolveProfileIdSource(p),
+      mainRace: p.mainRace,
+      currentMmr: p.currentMmr ?? null,
+      peakMmr: p.peakMmr ?? null,
+      currentLeague: p.currentLeague ?? null,
+      raceRanks: (p.raceRanks ?? []).map((rr) => ({
+        race: rr.race,
+        mmr: rr.mmr ?? null,
+        peakMmr: rr.peakMmr ?? rr.mmr ?? null,
+        league: rr.league ?? null,
+        wins: rr.wins ?? 0,
+        losses: rr.losses ?? 0,
+      })),
+      lastSyncedAt: p.lastSyncedAt ? new Date(p.lastSyncedAt).toISOString() : null,
+    };
+  });
+}
+
+export function serializeActiveDrill(drill: unknown): ActiveDrillView | null {
+  if (!drill || typeof drill !== "object") return null;
+  const d = drill as Partial<ActiveDrillView> & Record<string, unknown>;
+  if (!d.metricKey || !d.title) return null;
+  return {
+    title: String(d.title),
+    metricKey: String(d.metricKey),
+    targetValue: typeof d.targetValue === "number" ? d.targetValue : 0,
+    howToPractice: String(d.howToPractice ?? ""),
+    nextGamesGoal: String(d.nextGamesGoal ?? ""),
+    remainingGames: typeof d.remainingGames === "number" ? d.remainingGames : 0,
+    history: Array.isArray(d.history) ? d.history : [],
   };
 }
 
@@ -90,14 +161,19 @@ async function fetchBlizzardSc2Profiles(
             realm: Number(item.realmId || 1),
             profileId: String(item.profileId),
             characterName: item.name || fallbackCharName,
+            idSource: "blizzard",
             mainRace: "Random",
             lastSyncedAt: new Date(),
           });
         }
       }
     }
-  } catch {
+  } catch (err) {
     // Blizzard SC2 API can be flaky; gracefully fall back to SC2 Pulse below
+    console.warn(
+      "[TZP.GG Auth] Blizzard profile discovery failed, falling back to SC2 Pulse:",
+      err instanceof Error ? err.message : err,
+    );
   }
 
   // Enrich primary profile with SC2 Pulse MMR & league
@@ -129,6 +205,7 @@ async function fetchBlizzardSc2Profiles(
           profileId: String(hit.characterId),
           characterName: hit.name || fallbackCharName,
           sc2PulseCharId: hit.characterId,
+          idSource: "sc2pulse",
           mainRace: (hit.mainRace as Race) || "Random",
           currentMmr: hit.currentMmr ?? undefined,
           peakMmr: hit.peakMmr ?? undefined,
@@ -137,8 +214,12 @@ async function fetchBlizzardSc2Profiles(
         });
       }
     }
-  } catch {
+  } catch (err) {
     // Non-fatal if SC2 Pulse is temporarily unavailable
+    console.warn(
+      "[TZP.GG Auth] SC2 Pulse profile enrichment failed:",
+      err instanceof Error ? err.message : err,
+    );
   }
 
   return profiles;
@@ -146,7 +227,7 @@ async function fetchBlizzardSc2Profiles(
 
 const GuestLoginSchema = z.object({
   characterName: z.string().trim().min(2).max(32),
-  preferredLocale: z.enum(["vi", "en"]).optional().default("vi"),
+  preferredLocale: z.enum(["vi", "en"]).optional().default("en"),
 });
 
 /**
@@ -188,9 +269,6 @@ authRouter.post("/guest", async (req, res) => {
       authProvider: "guest",
       preferredLocale,
     });
-  } else if (user.preferredLocale !== preferredLocale) {
-    user.preferredLocale = preferredLocale;
-    await user.save();
   }
 
   const payload = {
@@ -206,8 +284,8 @@ authRouter.post("/guest", async (req, res) => {
       ...payload,
       battleTag: user.battleTag ?? null,
       preferredLocale: user.preferredLocale,
-      sc2Profiles: user.sc2Profiles ?? [],
-      activeDrill: user.activeDrill ?? null,
+      sc2Profiles: serializeSc2Profiles(user.sc2Profiles ?? []),
+      activeDrill: serializeActiveDrill(user.activeDrill),
     },
   });
 });
@@ -237,11 +315,34 @@ authRouter.get("/me", requireAuth, async (req, res) => {
       battleTag: user.battleTag ?? null,
       authProvider: user.authProvider,
       preferredLocale: user.preferredLocale,
-      sc2Profiles: user.sc2Profiles ?? [],
-      activeDrill: user.activeDrill ?? null,
+      sc2Profiles: serializeSc2Profiles(user.sc2Profiles ?? []),
+      activeDrill: serializeActiveDrill(user.activeDrill),
     },
     bnetOAuthEnabled: hasBnetOAuthConfig,
   });
+});
+
+authRouter.patch("/preferences", requireAuth, async (req, res) => {
+  const parsed = z.object({ preferredLocale: z.enum(["vi", "en"]) }).safeParse(req.body);
+  if (!parsed.success) {
+    res.status(400).json({ error: "INVALID_LOCALE", details: parsed.error.flatten() });
+    return;
+  }
+
+  if (!isDbConnected() || !mongoose.isValidObjectId(req.user!.userId)) {
+    res.json({ preferredLocale: parsed.data.preferredLocale, persisted: false });
+    return;
+  }
+
+  const result = await UserModel.updateOne(
+    { _id: req.user!.userId },
+    { $set: { preferredLocale: parsed.data.preferredLocale } },
+  );
+  if (result.matchedCount === 0) {
+    res.status(404).json({ error: "USER_NOT_FOUND" });
+    return;
+  }
+  res.json({ preferredLocale: parsed.data.preferredLocale, persisted: true });
 });
 
 /** Battle.net OAuth2 redirect (active when BNET_CLIENT_ID & BNET_CLIENT_SECRET are set). */
@@ -255,9 +356,14 @@ authRouter.get("/bnet", (_req, res) => {
   }
   const state = nanoid(24);
   oauthStates.set(state, Date.now() + 5 * 60 * 1000);
-  // Clean stale states
+  // Clean stale states + hard cap so the Map cannot grow unbounded (SRV-R08)
   for (const [k, exp] of oauthStates.entries()) {
     if (exp < Date.now()) oauthStates.delete(k);
+  }
+  while (oauthStates.size > 500) {
+    const oldest = oauthStates.keys().next().value;
+    if (oldest === undefined) break;
+    oauthStates.delete(oldest);
   }
 
   const authorizeUrl = new URL("https://oauth.battle.net/authorize");
@@ -280,9 +386,15 @@ authRouter.get("/bnet/callback", async (req, res) => {
     res.status(400).json({ error: "MISSING_CODE" });
     return;
   }
-  if (state && oauthStates.has(state)) {
-    oauthStates.delete(state);
+  // CSRF protection: `state` is mandatory and must match a pending OAuth state
+  if (!state || !isValidOAuthState(state)) {
+    res.status(400).json({
+      error: "INVALID_OAUTH_STATE",
+      message: "OAuth state is missing or invalid (CSRF protection).",
+    });
+    return;
   }
+  oauthStates.delete(state);
 
   try {
     const basicAuth = Buffer.from(`${env.BNET_CLIENT_ID}:${env.BNET_CLIENT_SECRET}`).toString("base64");
@@ -297,12 +409,14 @@ authRouter.get("/bnet/callback", async (req, res) => {
         code,
         redirect_uri: bnetRedirectUri,
       }),
+      signal: AbortSignal.timeout(8000),
     });
     if (!tokenResp.ok) throw new Error(`Token exchange failed (${tokenResp.status})`);
     const tokenJson = (await tokenResp.json()) as { access_token: string };
 
     const infoResp = await fetch("https://oauth.battle.net/userinfo", {
       headers: { Authorization: `Bearer ${tokenJson.access_token}` },
+      signal: AbortSignal.timeout(8000),
     });
     if (!infoResp.ok) throw new Error(`Userinfo failed (${infoResp.status})`);
     const info = (await infoResp.json()) as { id?: string | number; sub?: string; battletag: string };
@@ -320,7 +434,7 @@ authRouter.get("/bnet/callback", async (req, res) => {
     const user = await UserModel.findOneAndUpdate(
       { bnetId },
       {
-        $setOnInsert: { preferredLocale: "vi" },
+        $setOnInsert: { preferredLocale: "en" },
         $set: {
           battleTag,
           displayName: battleTag,
@@ -416,11 +530,13 @@ authRouter.post("/agent/pair-confirm", async (req, res) => {
   }
 
   const cleanCode = parsed.data.code.toUpperCase().replace(/[^A-Z0-9]/g, "");
-  const pairing = await AgentPairingModel.findOne({
-    code: cleanCode,
-    consumedAt: { $exists: false },
-    expiresAt: { $gt: new Date() },
-  });
+  const now = new Date();
+  // Atomic claim: only one concurrent request can consume the pairing code (findOneAndUpdate)
+  const pairing = await AgentPairingModel.findOneAndUpdate(
+    { code: cleanCode, consumedAt: { $exists: false }, expiresAt: { $gt: now } },
+    { $set: { consumedAt: now } },
+    { new: true },
+  );
 
   if (!pairing) {
     res.status(400).json({
@@ -438,22 +554,29 @@ authRouter.post("/agent/pair-confirm", async (req, res) => {
 
   const { rawToken, tokenHash } = generateScopedAgentToken();
   const tokenId = `dev_${nanoid(10)}`;
-  const now = new Date();
   const scopes: ("agent:scout" | "agent:upload")[] = ["agent:scout", "agent:upload"];
 
-  user.agentTokens.push({
-    tokenId,
-    deviceName: parsed.data.deviceName,
-    tokenHash,
-    scopes,
-    status: "ONLINE",
-    lastSeenAt: now,
-    createdAt: now,
-  });
-  await user.save();
-
-  pairing.consumedAt = now;
-  await pairing.save();
+  // Atomic $push of the new agent token (no read-modify-write)
+  const pushResult = await UserModel.updateOne(
+    { _id: user._id },
+    {
+      $push: {
+        agentTokens: {
+          tokenId,
+          deviceName: parsed.data.deviceName,
+          tokenHash,
+          scopes,
+          status: "ONLINE",
+          lastSeenAt: now,
+          createdAt: now,
+        },
+      },
+    },
+  );
+  if (pushResult.matchedCount === 0) {
+    res.status(404).json({ error: "USER_NOT_FOUND" });
+    return;
+  }
 
   emitAgentConnectionChanged(String(user._id), {
     tokenId,
@@ -517,9 +640,12 @@ authRouter.delete("/agent/tokens/:tokenId", requireAuth, async (req, res) => {
     return;
   }
 
-  target.revokedAt = new Date();
-  target.status = "OFFLINE";
-  await user.save();
+  // Atomic revoke: update the matched element in place (no read-modify-write)
+  const now = new Date();
+  await UserModel.updateOne(
+    { _id: user._id, "agentTokens.tokenId": req.params.tokenId, "agentTokens.revokedAt": { $exists: false } },
+    { $set: { "agentTokens.$.revokedAt": now, "agentTokens.$.status": "OFFLINE" } },
+  );
 
   emitAgentConnectionChanged(String(user._id), {
     tokenId: target.tokenId,

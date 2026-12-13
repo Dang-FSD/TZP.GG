@@ -92,7 +92,7 @@ function buildDemoTelemetry() {
   };
 }
 
-export function getDemoMatchDetail(locale: Locale = "vi"): MatchDetailResponseDTO {
+export function getDemoMatchDetail(locale: Locale = "en"): MatchDetailResponseDTO {
   const telemetry = buildDemoTelemetry();
   const isVi = locale === "vi";
 
@@ -201,10 +201,15 @@ export function getDemoMatchDetail(locale: Locale = "vi"): MatchDetailResponseDT
           archetype_category: "timing_attack",
           confidence: 0.78,
           opponent_archetype: "Unclassified / Hybrid Terran",
-          detection_reasons: [
-            "Delayed natural CC at 179s after heavy early 3-Barracks production.",
-            "Key structures before 04:30: Barracksx6, SupplyDepotx3, Refineryx2, CommandCenterx1.",
-          ],
+          detection_reasons: isVi
+            ? [
+                "Mở Natural CC chậm ở 179s sau chuỗi sản xuất 3-Barracks đầu trận.",
+                "Công trình chủ chốt trước 04:30: Barracksx6, SupplyDepotx3, Refineryx2, CommandCenterx1.",
+              ]
+            : [
+                "Delayed natural CC at 179s after heavy early 3-Barracks production.",
+                "Key structures before 04:30: Barracksx6, SupplyDepotx3, Refineryx2, CommandCenterx1.",
+              ],
           early_build_order: [
             { sec: 20, supply: 14, item: "SupplyDepot" },
             { sec: 42, supply: 16, item: "Barracks" },
@@ -238,7 +243,9 @@ export function getDemoMatchDetail(locale: Locale = "vi"): MatchDetailResponseDT
               end_sec: 150,
               duration_sec: 61,
               severity_score: 92,
-              context: "Worker production paused for 61s before 06:00 (~5 workers missed).",
+              context: isVi
+                ? "Nhịp sản xuất dân chững lại 61s trước 06:00 (hụt khoảng ~5 dân)."
+                : "Worker production paused for 61s before 06:00 (~5 workers missed).",
               details: { missed_workers_estimate: 5 },
             },
             {
@@ -248,7 +255,9 @@ export function getDemoMatchDetail(locale: Locale = "vi"): MatchDetailResponseDT
               end_sec: 386,
               duration_sec: 129,
               severity_score: 88,
-              context: "Unspent minerals spiked to 1745 (gas 191) while under 140 supply.",
+              context: isVi
+                ? "Khoáng sản tồn vọt lên 1745 (gas 191) khi supply vẫn dưới 140."
+                : "Unspent minerals spiked to 1745 (gas 191) while under 140 supply.",
               details: { peak_minerals: 1745, peak_gas: 191 },
             },
           ],
@@ -263,7 +272,7 @@ export function getDemoMatchDetail(locale: Locale = "vi"): MatchDetailResponseDT
               opponent_lost_value: 1350,
               trade_ratio: 1.5,
               key_units_lost: { Reaper: 9 },
-              location_hint: "Bottom-Left Map",
+              location_hint: "BOTTOM_LEFT",
             },
             {
               engagement_id: "E2",
@@ -275,7 +284,7 @@ export function getDemoMatchDetail(locale: Locale = "vi"): MatchDetailResponseDT
               opponent_lost_value: 750,
               trade_ratio: 0.58,
               key_units_lost: { Marine: 26 },
-              location_hint: "Bottom-Left Map",
+              location_hint: "BOTTOM_LEFT",
             },
           ],
         },
@@ -334,27 +343,44 @@ export function getDemoMatchDetail(locale: Locale = "vi"): MatchDetailResponseDT
             reason_en:
               "Army control rated Diamond 2: weighted trade 1.05x (peak 1.5x), 54% loss-value share, 138 APM.",
           },
+          one_sided_match: false,
+          one_sided_reason: null,
+          one_sided_reason_vi: null,
+          one_sided_reason_en: null,
         },
         positive_highlights: [
           {
             highlight_id: "P1",
             category: "engagement",
-            metric_or_timestamp: "04:43 (E1, 1.5x trade)",
-            summary: "Dominant Reaper trade at 04:43 eliminated 1350 enemy value while losing only 900.",
+            metric_or_timestamp: isVi ? "04:43 (E1, đổi quân 1.5x)" : "04:43 (E1, 1.5x trade)",
+            summary: isVi
+              ? "Pha Reaper áp đảo lúc 04:43 tiêu diệt 1350 giá trị quân địch mà chỉ mất 900."
+              : "Dominant Reaper trade at 04:43 eliminated 1350 enemy value while losing only 900.",
           },
           {
             highlight_id: "P2",
             category: "benchmark",
-            metric_or_timestamp: "Spending Quotient: 74 vs 75 (Diamond)",
-            summary: "Matched Diamond-tier Spending Quotient and outperformed opponent (74 vs 40).",
+            metric_or_timestamp: isVi
+              ? "Chỉ số tiêu tiền (SQ): 74 so với 75 (Diamond)"
+              : "Spending Quotient: 74 vs 75 (Diamond)",
+            summary: isVi
+              ? "Đạt ngưỡng SQ chuẩn Diamond và vượt xa đối thủ (74 so với 40)."
+              : "Matched Diamond-tier Spending Quotient and outperformed opponent (74 vs 40).",
           },
           {
             highlight_id: "P3",
             category: "supply_discipline",
-            metric_or_timestamp: "00:00 - 06:00 (0 early supply blocks)",
-            summary: "Clean early Supply Depot timings with zero real supply blocks before 06:00.",
+            metric_or_timestamp: isVi
+              ? "00:00 - 06:00 (0 pha kẹt Supply sớm)"
+              : "00:00 - 06:00 (0 early supply blocks)",
+            summary: isVi
+              ? "Giữ nhịp xây Supply Depot mượt mà, không kẹt Supply thật trước 06:00."
+              : "Clean early Supply Depot timings with zero real supply blocks before 06:00.",
           },
         ],
+        // Sample badges (A3) earned by this demo match under the same rules
+        // the parser applies: E1 traded 2250 total value at 1.5x.
+        badges: [{ code: "TRADE_MASTER", value: 1.5 }],
       },
       aiReport: isVi
         ? {

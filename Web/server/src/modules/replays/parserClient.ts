@@ -73,27 +73,191 @@ export interface PythonParseResponse {
   } | null;
 }
 
+/**
+ * Normalize loopback `localhost` URLs to IPv4 `127.0.0.1` so Node 22 undici
+ * `fetch()` on Windows never stalls or fails on IPv6 `::1` when uvicorn/Express
+ * binds IPv4 `127.0.0.1`. Remote URLs are returned unchanged (trailing `/` stripped).
+ */
+export function normalizeLocalUrl(rawUrl: string): string {
+  const trimmed = String(rawUrl || "").trim().replace(/\/+$/, "");
+  return trimmed.replace(/^(https?:\/\/)localhost(?=[:/]|$)/i, "$1127.0.0.1");
+}
+
+function getParserBaseUrl(): string {
+  return normalizeLocalUrl(env.PARSER_SERVICE_URL);
+}
+
+export interface IneligibleReplayInfo {
+  code: "TOO_SHORT" | "NOT_1V1";
+  detailMessage: string;
+  durationSec?: number;
+}
+
+/**
+ * Detect deterministic 422 domain rejections (`TOO_SHORT` <60s instant-leaves
+ * and `NOT_1V1` team/arcade replays) from either FastAPI responses or persisted
+ * `[SKIPPED:CODE]` markers so automated scans skip them cleanly instead of
+ * surfacing raw JSON errors or re-uploading on every scan.
+ */
+export function extractIneligibleReplayError(errOrText: unknown): IneligibleReplayInfo | null {
+  const raw =
+    errOrText instanceof Error
+      ? errOrText.message
+      : typeof errOrText === "string"
+        ? errOrText
+        : "";
+  if (!raw) return null;
+
+  const markerMatch = raw.match(/^\[SKIPPED:(TOO_SHORT|NOT_1V1)\]\s*(.*)$/i);
+  if (markerMatch) {
+    const code = markerMatch[1].toUpperCase() as "TOO_SHORT" | "NOT_1V1";
+    const detailMessage = markerMatch[2]?.trim() || code;
+    const durMatch = detailMessage.match(/\((\d+)s\)/i);
+    return {
+      code,
+      detailMessage,
+      ...(durMatch ? { durationSec: Number(durMatch[1]) } : {}),
+    };
+  }
+
+  const jsonStart = raw.indexOf("{");
+  if (jsonStart >= 0) {
+    try {
+      const parsed = JSON.parse(raw.slice(jsonStart)) as {
+        detail?: { code?: unknown; message?: unknown };
+        code?: unknown;
+        message?: unknown;
+      };
+      const rawCode = String(parsed?.detail?.code ?? parsed?.code ?? "").toUpperCase();
+      if (rawCode === "TOO_SHORT" || rawCode === "NOT_1V1") {
+        const detailMessage = String(
+          parsed?.detail?.message ?? parsed?.message ?? rawCode,
+        ).trim();
+        const durMatch = detailMessage.match(/\((\d+)s\)/i);
+        return {
+          code: rawCode,
+          detailMessage,
+          ...(durMatch ? { durationSec: Number(durMatch[1]) } : {}),
+        };
+      }
+    } catch {
+      // Fall through to regex matching
+    }
+  }
+
+  if (/\bTOO_SHORT\b/i.test(raw)) {
+    const durMatch = raw.match(/\((\d+)s\)/i);
+    return {
+      code: "TOO_SHORT",
+      detailMessage: durMatch
+        ? `Replay is too short for meaningful analysis (${durMatch[1]}s).`
+        : "Replay is too short for meaningful analysis (<60s).",
+      ...(durMatch ? { durationSec: Number(durMatch[1]) } : {}),
+    };
+  }
+  if (/\bNOT_1V1\b/i.test(raw)) {
+    return {
+      code: "NOT_1V1",
+      detailMessage: "Only 1v1 replays are supported.",
+    };
+  }
+  return null;
+}
+
+export function formatIneligibleReplayMessage(
+  info: IneligibleReplayInfo,
+  locale: Locale,
+): string {
+  if (info.code === "TOO_SHORT") {
+    const durNote = info.durationSec !== undefined ? ` (${info.durationSec}s < 60s)` : " (< 60s)";
+    return locale === "vi"
+      ? `Đã bỏ qua Replay quá ngắn${durNote} — trận thoát sớm đầu game không đủ dữ liệu để phân tích.`
+      : `Skipped ultra-short replay${durNote} — instant-leave games lack meaningful data for analysis.`;
+  }
+  return locale === "vi"
+    ? "Đã bỏ qua Replay không phải chế độ 1v1 (Team / Co-op / Arcade)."
+    : "Skipped non-1v1 replay (Team / Co-op / Arcade mode).";
+}
+
+/** Unwrap Node/undici `TypeError: fetch failed` cause codes (e.g. ECONNREFUSED) into actionable messages. */
+export function formatFetchError(err: unknown, targetUrl: string): string {
+  const baseMsg = err instanceof Error ? err.message : String(err);
+  const cause =
+    err && typeof err === "object" && "cause" in err
+      ? (err as { cause?: { code?: unknown; errno?: unknown; message?: unknown } }).cause
+      : undefined;
+  const causeCode = cause?.code ? String(cause.code) : "";
+  const causeMsg = cause?.message ? String(cause.message) : "";
+  if (causeCode === "ECONNREFUSED" || causeMsg.includes("ECONNREFUSED")) {
+    return `Parser service unreachable at ${targetUrl} (ECONNREFUSED) — please ensure Web/parser-service is running.`;
+  }
+  if (causeCode) {
+    return `${baseMsg} (${causeCode}) calling ${targetUrl}`;
+  }
+  if (causeMsg && causeMsg !== baseMsg) {
+    return `${baseMsg}: ${causeMsg} (${targetUrl})`;
+  }
+  return `${baseMsg} (${targetUrl})`;
+}
+
 /** Fire-and-forget non-blocking wake-up ping for Dual Cold-Start mitigation on free tiers. */
 export function wakeParserServiceNonBlocking(): void {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), 5000);
-  fetch(`${env.PARSER_SERVICE_URL}/health`, { signal: controller.signal })
+  fetch(`${getParserBaseUrl()}/health`, { signal: controller.signal })
     .catch(() => {
       // Intentionally swallow cold-start timeout; the request still triggers spin-up
     })
     .finally(() => clearTimeout(timer));
 }
 
-export async function checkParserHealth(): Promise<{ reachable: boolean; details?: unknown }> {
+export async function checkParserHealth(): Promise<{
+  reachable: boolean;
+  url: string;
+  reason?: string;
+  details?: unknown;
+}> {
+  const baseUrl = getParserBaseUrl();
   try {
-    const resp = await fetch(`${env.PARSER_SERVICE_URL}/health`, {
-      signal: AbortSignal.timeout(3000),
+    const resp = await fetch(`${baseUrl}/health`, {
+      signal: AbortSignal.timeout(2500),
     });
-    if (!resp.ok) return { reachable: false };
-    return { reachable: true, details: await resp.json() };
-  } catch {
-    return { reachable: false };
+    if (!resp.ok) {
+      return {
+        reachable: false,
+        url: baseUrl,
+        reason: `Parser service returned HTTP ${resp.status} at ${baseUrl}/health`,
+      };
+    }
+    return { reachable: true, url: baseUrl, details: await resp.json() };
+  } catch (err) {
+    return {
+      reachable: false,
+      url: baseUrl,
+      reason: formatFetchError(err, `${baseUrl}/health`),
+    };
   }
+}
+
+let lastHealthyParserCheckMs = 0;
+
+/**
+ * Fast reachability check used by `POST /replays/:id/process` so offline parser
+ * failures return HTTP 503 `PARSER_UNAVAILABLE` immediately instead of falsely
+ * returning `202 QUEUED` and failing silently in the background.
+ */
+export async function ensureParserReachable(
+  cacheTtlMs = 5000,
+): Promise<{ reachable: boolean; url: string; reason?: string }> {
+  const baseUrl = getParserBaseUrl();
+  if (Date.now() - lastHealthyParserCheckMs < cacheTtlMs) {
+    return { reachable: true, url: baseUrl };
+  }
+  const health = await checkParserHealth();
+  if (health.reachable) {
+    lastHealthyParserCheckMs = Date.now();
+  }
+  return { reachable: health.reachable, url: health.url, reason: health.reason };
 }
 
 function scoreToGrade(score: number): AiCoachReportDTO["overall_grade"] {
@@ -283,12 +447,30 @@ export async function callPythonParseAndCoach(params: {
   form.append("run_ai", params.runAi ? "true" : "false");
   form.append("locale", params.locale);
 
-  const resp = await fetch(`${env.PARSER_SERVICE_URL}/internal/parse`, {
-    method: "POST",
-    headers: { "X-Internal-Secret": env.INTERNAL_API_SECRET },
-    body: form,
-    signal: AbortSignal.timeout(60_000),
-  });
+  const parseUrl = `${getParserBaseUrl()}/internal/parse`;
+  let resp: Response;
+  try {
+    resp = await fetch(parseUrl, {
+      method: "POST",
+      headers: { "X-Internal-Secret": env.INTERNAL_API_SECRET },
+      body: form,
+      signal: AbortSignal.timeout(60_000),
+    });
+  } catch (firstErr) {
+    // One short retry absorbs transient socket resets / parser restarts.
+    await new Promise((r) => setTimeout(r, 400));
+    try {
+      resp = await fetch(parseUrl, {
+        method: "POST",
+        headers: { "X-Internal-Secret": env.INTERNAL_API_SECRET },
+        body: form,
+        signal: AbortSignal.timeout(60_000),
+      });
+    } catch (retryErr) {
+      lastHealthyParserCheckMs = 0;
+      throw new Error(formatFetchError(retryErr ?? firstErr, parseUrl));
+    }
+  }
 
   if (!resp.ok) {
     const text = await resp.text();
@@ -311,19 +493,26 @@ export async function callPythonCoachOnly(params: {
   outputTokens: number;
   validationWarnings: string[];
 }> {
-  const resp = await fetch(`${env.PARSER_SERVICE_URL}/internal/coach`, {
-    method: "POST",
-    headers: {
-      "Content-Type": "application/json",
-      "X-Internal-Secret": env.INTERNAL_API_SECRET,
-    },
-    body: JSON.stringify({
-      summary: params.summary,
-      locale: params.locale,
-      minimap_images: params.minimapImages ?? [],
-    }),
-    signal: AbortSignal.timeout(45_000),
-  });
+  const coachUrl = `${getParserBaseUrl()}/internal/coach`;
+  let resp: Response;
+  try {
+    resp = await fetch(coachUrl, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "X-Internal-Secret": env.INTERNAL_API_SECRET,
+      },
+      body: JSON.stringify({
+        summary: params.summary,
+        locale: params.locale,
+        minimap_images: params.minimapImages ?? [],
+      }),
+      signal: AbortSignal.timeout(45_000),
+    });
+  } catch (err) {
+    lastHealthyParserCheckMs = 0;
+    throw new Error(formatFetchError(err, coachUrl));
+  }
 
   if (!resp.ok) {
     const text = await resp.text();

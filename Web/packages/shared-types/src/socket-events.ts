@@ -19,6 +19,19 @@ export interface AnalysisProgressPayload {
   message: string;
 }
 
+export interface AnalysisTelemetryReadyPayload {
+  userMatchId: string;
+  matchId: string;
+  shareId: string;
+  locale: Locale;
+  mapName: string;
+  matchup: string;
+  overallScore: number;
+  macroScore: number;
+  microScore: number;
+  autoOpen?: boolean;
+}
+
 export interface AnalysisCompletedPayload {
   userMatchId: string;
   matchId: string;
@@ -48,15 +61,21 @@ export interface AgentConnectionPayload {
 export interface LiveScoutingPayload {
   opponentName: string;
   opponentRace: string;
+  opponentType?: "user" | "computer";
+  aiDifficulty?: string;
   mapName?: string;
   region: string;
   detectedAt: string;
+  fairPlayPublicOnly?: true;
+  /** Background Ladder enrichment phase used by the desktop Loading popup. */
+  enrichState?: "loading" | "ready" | "unavailable" | "signed_out";
   scoutingReport: ScoutingReportDTO | null;
   note?: string;
 }
 
 export interface ServerToClientEvents {
   "analysis:progress": (payload: AnalysisProgressPayload) => void;
+  "analysis:telemetry_ready": (payload: AnalysisTelemetryReadyPayload) => void;
   "analysis:completed": (payload: AnalysisCompletedPayload) => void;
   "analysis:failed": (payload: AnalysisFailedPayload) => void;
   "note:created": (payload: { userMatchId: string; note: CoachNoteDTO }) => void;
@@ -65,6 +84,9 @@ export interface ServerToClientEvents {
   "profile:stats_updated": (payload: ProfileStatsDTO) => void;
   "live:scouting": (payload: LiveScoutingPayload) => void;
   "live:match_started": (payload: { status: "IN_GAME_PASSIVE"; startedAt: string }) => void;
+  "live:post_game": (payload: { status: "POST_GAME"; endedAt: string }) => void;
+  "auth_expired": (payload: { reason: "token_expired" }) => void;
+  "room:join_match_denied": (payload: { userMatchId: string; reason: string }) => void;
 }
 
 export interface ClientToServerEvents {
