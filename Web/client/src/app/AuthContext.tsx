@@ -33,7 +33,10 @@ interface AuthContextValue {
   /** Region currently selected for live opponent scouting (Desktop popup). */
   scoutRegion: ScoutRegion;
   setScoutRegion: (region: string) => void;
-  loginAsGuest: (characterName: string) => Promise<void>;
+  loginAsGuest: (
+    characterName: string,
+    inviteCode?: string,
+  ) => Promise<{ inviteRedeemStatus?: "applied" | "invalid" | "none" }>;
   logout: () => void;
   dbConnected: boolean | null;
   storageMode: string | null;
@@ -322,8 +325,15 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     }
   };
 
-  const loginAsGuest = async (characterName: string) => {
-    const res = await api.guestLogin(characterName, locale);
+  const loginAsGuest = async (characterName: string, inviteCode?: string) => {
+    const res = await api.guestLogin(characterName, locale, inviteCode);
+    if (res.inviteRedeemStatus === "applied") {
+      try {
+        localStorage.removeItem("tzp_invite_code");
+      } catch {
+        // Non-fatal
+      }
+    }
     // New sign-in (possibly a new account): never hydrate from previous data.
     clearSwrCache();
     localStorage.setItem("tzp_token", res.token);
@@ -339,6 +349,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     if (bridge) {
       void bridge.setAuthToken(res.token, DESKTOP_API_BASE);
     }
+    return { inviteRedeemStatus: res.inviteRedeemStatus };
   };
 
   const logout = () => {

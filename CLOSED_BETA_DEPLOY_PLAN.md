@@ -441,16 +441,9 @@ Thực hiện bài kiểm tra đóng vai người dùng thật **100% trên mộ
    - Mở lại báo cáo trận đấu ở Bước 2 & Bước 3: xác nhận ảnh **2D Minimap PNG vẫn còn nguyên**, nút **Tải Replay / Mở Replay trong SC2** và nút **Đổi ngôn ngữ `VI ↔ EN` / `Re-analyze`** hoạt động hoàn hảo 100% từ Cloudflare R2 + MongoDB Atlas.
    - **Khi cả 4 bước trên đều xanh → Sẵn sàng gửi link kèm mã mời cho 5 người bạn đầu tiên!**
 
-
 [DONE] DEPLOY-1
-
-[DONE] DEPLOY-3
-
 [DONE] DEPLOY-2
-
-[DONE] DEPLOY-5
-
-
+[DONE] DEPLOY-3
 [DONE] DEPLOY-4
-
+[DONE] DEPLOY-5
 [DONE] DEPLOY-6

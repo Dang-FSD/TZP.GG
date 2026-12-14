@@ -57,8 +57,16 @@ export const api = {
       bnetOAuthEnabled?: boolean;
     }>("/api/v1/health"),
 
-  guestLogin: (characterName: string, preferredLocale: Locale) =>
-    apiFetch<{
+  guestLogin: (characterName: string, preferredLocale: Locale, inviteCode?: string) => {
+    let resolvedInvite = inviteCode?.trim().toUpperCase() || "";
+    if (!resolvedInvite) {
+      try {
+        resolvedInvite = (localStorage.getItem("tzp_invite_code") || "").trim().toUpperCase();
+      } catch {
+        resolvedInvite = "";
+      }
+    }
+    return apiFetch<{
       token: string;
       user: {
         userId: string;
@@ -67,13 +75,21 @@ export const api = {
         battleTag?: string | null;
         authProvider: "guest" | "battlenet";
         preferredLocale: Locale;
+        betaApproved?: boolean;
+        betaInviteCodeUsed?: string | null;
         sc2Profiles?: Sc2ProfileDTO[];
         activeDrill?: DrillTrackerDTO | null;
       };
+      inviteRedeemStatus?: "applied" | "invalid" | "none";
     }>("/api/v1/auth/guest", {
       method: "POST",
-      body: JSON.stringify({ characterName, preferredLocale }),
-    }),
+      body: JSON.stringify({
+        characterName,
+        preferredLocale,
+        ...(resolvedInvite ? { inviteCode: resolvedInvite } : {}),
+      }),
+    });
+  },
 
   getMe: () =>
     apiFetch<{

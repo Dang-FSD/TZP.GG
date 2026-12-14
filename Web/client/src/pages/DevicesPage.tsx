@@ -256,8 +256,9 @@ export function DevicesPage() {
     setScanMsg(null);
     setScanFailures([]);
     try {
-      const serverUrl =
-        (import.meta.env.VITE_API_URL as string | undefined) || window.location.origin;
+      const serverUrl = ((import.meta.env.VITE_API_URL as string | undefined) || "")
+        .trim()
+        .replace(/\/+$/, "");
       const report = await desktopBridge.scanAndUploadReplays({
         authToken: token,
         serverUrl,

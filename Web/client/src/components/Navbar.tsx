@@ -150,26 +150,14 @@ export function Navbar() {
     setBusy(true);
     setInviteError(null);
     try {
-      await loginAsGuest(charInput.trim());
       const trimmedInvite = inviteInput.trim().toUpperCase();
-      if (trimmedInvite) {
-        const token = localStorage.getItem("tzp_token");
-        if (token) {
-          const resp = await fetch(getRedeemInviteUrl(), {
-            method: "POST",
-            headers: {
-              "Content-Type": "application/json",
-              Authorization: `Bearer ${token}`,
-            },
-            body: JSON.stringify({ inviteCode: trimmedInvite }),
-          });
-          if (resp.ok) {
-            localStorage.removeItem(INVITE_STORAGE_KEY);
-          } else {
-            setInviteError(t("beta.inviteInvalid"));
-            return;
-          }
-        }
+      const loginOutcome = await loginAsGuest(
+        charInput.trim(),
+        trimmedInvite || undefined,
+      );
+      if (trimmedInvite && loginOutcome?.inviteRedeemStatus === "invalid") {
+        setInviteError(t("beta.inviteInvalid"));
+        return;
       }
       setShowQuickLogin(false);
       setCharInput("");

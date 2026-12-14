@@ -1,6 +1,10 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { parseBetaInviteCodes } from "../src/config/env.js";
+import {
+  isAllowedOrigin,
+  parseAllowedOrigins,
+  parseBetaInviteCodes,
+} from "../src/config/env.js";
 import {
   BETA_DAILY_QUOTA_REASON,
   canAccessBetaFeature,
@@ -54,7 +58,7 @@ import {
   cleanSc2DisplayName,
   sanitizeFairPlayScoutingReport,
 } from "../src/modules/scouting/scoutingService.js";
-import { storageAdapter } from "../src/storage/storageAdapter.js";
+import { buildS3ClientConfig, storageAdapter } from "../src/storage/storageAdapter.js";
 
 test("1. SHA-256 Deduplication & Cross-Player POV/Locale Reuse", () => {
   // Brand new replay -> must upload binary & run analysis
@@ -710,4 +714,30 @@ test("23. Zero-dependency sliding-window IP rate-limiter enforces caps and reset
   assert.equal(lastStatus, 429);
   assert.equal((lastBody as Record<string, unknown> | null)?.error, "RATE_LIMIT_EXCEEDED");
   assert.ok(Number(headers["Retry-After"]) >= 1);
+});
+
+test("24. Supabase Storage S3 / Cloudflare R2 client config & multi-origin CORS parsing", () => {
+  const supabaseCfg = buildS3ClientConfig({
+    region: "ap-south-1",
+    endpoint: "https://proj123.storage.supabase.co/storage/v1/s3",
+    accessKeyId: "sb_key",
+    secretAccessKey: "sb_secret",
+  });
+  assert.equal(supabaseCfg.region, "ap-south-1");
+  assert.equal(supabaseCfg.forcePathStyle, true);
+  assert.equal(supabaseCfg.endpoint, "https://proj123.storage.supabase.co/storage/v1/s3");
+
+  const r2FallbackCfg = buildS3ClientConfig({
+    region: "   ",
+    endpoint: "https://acct.r2.cloudflarestorage.com",
+  });
+  assert.equal(r2FallbackCfg.region, "auto");
+  assert.equal(r2FallbackCfg.forcePathStyle, true);
+
+  const origins = parseAllowedOrigins(
+    " https://tzp-gg.vercel.app/ , https://tzp.gg///, https://tzp-gg.vercel.app ",
+  );
+  assert.deepEqual(origins, ["https://tzp-gg.vercel.app", "https://tzp.gg"]);
+  assert.equal(isAllowedOrigin(undefined), true);
+  assert.equal(isAllowedOrigin("http://localhost:5173/"), true);
 });

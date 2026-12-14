@@ -11,6 +11,7 @@ const EnvSchema = z.object({
   PARSER_SERVICE_URL: z.string().default("http://localhost:8001"),
   INTERNAL_API_SECRET: z.string().default("dev-internal-secret-change-me"),
   R2_ENDPOINT: z.string().optional().default(""),
+  R2_REGION: z.string().optional().default("auto"),
   R2_ACCESS_KEY_ID: z.string().optional().default(""),
   R2_SECRET_ACCESS_KEY: z.string().optional().default(""),
   R2_BUCKET: z.string().optional().default(""),

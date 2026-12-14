@@ -1,4 +1,6 @@
 # TZP.GG Render Blueprint — 2 Free Web Services in Singapore (0 VND Closed Beta)
+# NOTE: After Render assigns real service URLs (e.g. tzp-server-xxxx.onrender.com) and Vercel assigns
+# your real frontend domain, update the URL env vars in Render/Vercel Dashboards (plus Web/vercel.json & App/desktop/src/config.ts).
 services:
   - type: web
     name: tzp-server
@@ -24,14 +26,17 @@ services:
         value: https://tzp-parser.onrender.com
       - key: INTERNAL_API_SECRET
         sync: false
+      # Supabase Storage S3 (R2_REGION=ap-south-1, R2_BUCKET=tzp-replays) or Cloudflare R2 (R2_REGION=auto)
       - key: R2_ENDPOINT
         sync: false
+      - key: R2_REGION
+        value: ap-south-1
       - key: R2_ACCESS_KEY_ID
         sync: false
       - key: R2_SECRET_ACCESS_KEY
         sync: false
       - key: R2_BUCKET
-        value: tzp-replays-beta
+        value: tzp-replays
       - key: BNET_REGION
         value: us
       - key: BNET_CLIENT_ID

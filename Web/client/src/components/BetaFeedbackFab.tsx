@@ -20,7 +20,10 @@ const GITHUB_NEW_ISSUE = `${SITE_LINKS.github}/issues/new`;
 
 function resolveFeedbackUrl(): string {
   const configured = (import.meta.env.VITE_BETA_FEEDBACK_URL as string | undefined)?.trim();
-  return configured || GITHUB_NEW_ISSUE;
+  if (!configured || configured.includes("<") || configured.includes(">")) {
+    return GITHUB_NEW_ISSUE;
+  }
+  return configured;
 }
 
 function isDesktopApp(): boolean {

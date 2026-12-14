@@ -101,19 +101,31 @@ class LocalDiskStorageAdapter implements StorageAdapter {
   }
 }
 
+export function buildS3ClientConfig(overrides?: {
+  region?: string;
+  endpoint?: string;
+  accessKeyId?: string;
+  secretAccessKey?: string;
+}) {
+  const region = (overrides?.region ?? env.R2_REGION ?? "").trim() || "auto";
+  return {
+    region,
+    endpoint: overrides?.endpoint ?? env.R2_ENDPOINT,
+    // Required for Supabase Storage S3 (/storage/v1/s3 path prefix) and supported by Cloudflare R2
+    forcePathStyle: true,
+    credentials: {
+      accessKeyId: overrides?.accessKeyId ?? env.R2_ACCESS_KEY_ID,
+      secretAccessKey: overrides?.secretAccessKey ?? env.R2_SECRET_ACCESS_KEY,
+    },
+  };
+}
+
 class CloudflareR2StorageAdapter implements StorageAdapter {
   mode = "r2" as const;
   private client: S3Client;
 
   constructor() {
-    this.client = new S3Client({
-      region: "auto",
-      endpoint: env.R2_ENDPOINT,
-      credentials: {
-        accessKeyId: env.R2_ACCESS_KEY_ID,
-        secretAccessKey: env.R2_SECRET_ACCESS_KEY,
-      },
-    });
+    this.client = new S3Client(buildS3ClientConfig());
   }
 
   async getPresignedPutUrl(objectKey: string, contentType = "application/octet-stream"): Promise<string> {
