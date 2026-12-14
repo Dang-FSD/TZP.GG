@@ -5,6 +5,7 @@ import {
   type MinimapAssetDTO,
 } from "@tzp/shared-types";
 import { isDbConnected } from "../../config/db.js";
+import { BETA_DAILY_QUOTA_REASON, consumeDailyAiQuota } from "../../middleware/betaGuard.js";
 import { MatchModel } from "../../models/Match.js";
 import { ReplayAnalysisModel } from "../../models/ReplayAnalysis.js";
 import { UserModel } from "../../models/User.js";
@@ -77,6 +78,7 @@ export async function sweepOrphanedProcessingJobs(): Promise<{
     ReplayAnalysisModel.updateMany(
       {
         status: { $in: ["QUEUED", "AI_ANALYZING", "PARSED_READY"] },
+        errorMessage: { $ne: BETA_DAILY_QUOTA_REASON },
         updatedAt: { $lt: cutoff },
       },
       { $set: { status: "FAILED", errorMessage: STALE_JOB_ERROR_MESSAGE } },
@@ -152,7 +154,7 @@ async function updateUserDrillTracker(params: {
   matchup: string;
   playedAt: Date;
   metrics: Record<string, { actual: number }>;
-  nextDrill: {
+  nextDrill?: {
     title: string;
     metric_key: DrillMetricKey;
     target_value: number;
@@ -221,6 +223,10 @@ async function updateUserDrillTracker(params: {
     ) {
       return { passed: false, actualValue: metricVal };
     }
+  }
+
+  if (!params.nextDrill) {
+    return { passed: false };
   }
 
   // Assign a fresh 3-game drill only while no valid drill is active (or the
@@ -397,6 +403,127 @@ export function enqueueReplayProcessing(params: {
       const macroScoreFast = estRank?.macro_score ?? overallScoreFast;
       const microScoreFast = estRank?.micro_score ?? overallScoreFast;
 
+      // 2D Minimap Storage Upload ALWAYS runs (deterministic Pillow render — 0 Gemini cost)
+      const minimapUploadPromise = Promise.all(
+        (parseRes.minimap_images ?? []).map(async (mm): Promise<MinimapAssetDTO | null> => {
+          try {
+            const pngBuf = Buffer.from(mm.png_base64, "base64");
+            const objKey = `minimaps/${match.replayHash}_p${resolvedSlot}_${mm.engagement_id}.png`;
+            await storageAdapter.saveBuffer(objKey, pngBuf, "image/png");
+            return {
+              engagementId: mm.engagement_id,
+              timestampSec: mm.timestamp_sec,
+              endSec: mm.end_sec,
+              objectKey: objKey,
+              imageUrl: `/api/v1/replays/${String(match._id)}/minimap/${encodeURIComponent(mm.engagement_id)}?slot=${resolvedSlot}`,
+              tradeRatio: mm.trade_ratio,
+              playerLostValue: mm.player_lost_value,
+              opponentLostValue: mm.opponent_lost_value,
+              topUnitsLost: mm.top_units_lost ?? [],
+              locationHint: mm.location_hint ?? "",
+            };
+          } catch (mmErr) {
+            console.warn("[TZP.GG Worker] Failed to save minimap asset:", mmErr);
+            return null;
+          }
+        }),
+      );
+
+      // PHASE 2 Quota Guard: atomic per-user UTC daily Gemini limit.
+      // Phase 1 (deterministic 3-layer analysis, 2D minimaps, and active drill evaluation)
+      // ALWAYS completes even when the daily Gemini cap is reached.
+      const quota = await consumeDailyAiQuota(params.userId);
+      if (!quota.allowed) {
+        const savedMinimaps = await minimapUploadPromise;
+        const minimapAssets = savedMinimaps.filter((m): m is MinimapAssetDTO => m !== null);
+        const quotaDoc = await upsertAnalysisWithRetry(
+          {
+            matchId: match._id,
+            perspectivePlayerSlot: resolvedSlot,
+            locale: params.locale,
+          },
+          {
+            $set: {
+              status: "PARSED_READY",
+              schemaVersion: parseRes.summary.schema_version || ANALYSIS_SCHEMA_VERSION,
+              parserVersion: CURRENT_PARSER_VERSION,
+              promptVersion: CURRENT_PROMPT_VERSION,
+              deterministicSummary: parseRes.summary,
+              minimapAssets,
+              validationWarnings: [BETA_DAILY_QUOTA_REASON],
+              errorMessage: BETA_DAILY_QUOTA_REASON,
+            },
+          },
+        );
+
+        const drillOutcome = await updateUserDrillTracker({
+          userId: params.userId,
+          userMatchId: params.userMatchId,
+          mapName: parseRes.parsed.map_name,
+          matchup: parseRes.parsed.matchup,
+          playedAt: parseRes.parsed.played_at ? new Date(parseRes.parsed.played_at) : new Date(),
+          metrics: parseRes.summary.layer2_benchmark_comparison.metrics,
+        });
+        if (drillOutcome.passed && quotaDoc) {
+          await ReplayAnalysisModel.updateOne(
+            {
+              _id: quotaDoc._id,
+              "deterministicSummary.badges.code": { $ne: "DRILL_PASSED" },
+            },
+            {
+              $push: {
+                "deterministicSummary.badges": {
+                  code: "DRILL_PASSED",
+                  value: drillOutcome.actualValue ?? 1,
+                },
+              },
+            },
+          ).catch((badgeErr) => {
+            console.warn(
+              "[TZP.GG Worker] Failed to attach DRILL_PASSED badge:",
+              badgeErr instanceof Error ? badgeErr.message : badgeErr,
+            );
+          });
+        }
+
+        console.log(
+          `[TZP.GG Worker] Daily AI quota reached (${quota.used}/${quota.limit}) for user ${params.userId} — saved deterministic analysis & 2D minimaps without Gemini.`,
+        );
+
+        emitAnalysisTelemetryReady(params.userId, {
+          userMatchId: params.userMatchId,
+          matchId: params.matchId,
+          shareId: userMatch.share.shareId,
+          locale: params.locale,
+          mapName: parseRes.parsed.map_name,
+          matchup: parseRes.parsed.matchup,
+          overallScore: overallScoreFast,
+          macroScore: macroScoreFast,
+          microScore: microScoreFast,
+          autoOpen: userMatch.source === "local_agent",
+        });
+
+        const freshUserMatch = await UserMatchModel.findById(params.userMatchId)
+          .select("preferredLocale")
+          .lean()
+          .catch(() => null);
+        computeUserProfileStats(params.userId, {
+          range: 20,
+          race: "ALL",
+          locale: freshUserMatch?.preferredLocale ?? params.locale,
+        })
+          .then((stats) => {
+            if (stats) emitProfileStatsUpdated(params.userId, stats);
+          })
+          .catch((statsErr) => {
+            console.warn(
+              "[TZP.GG Worker] Failed to recompute profile stats after quota-skipped parse:",
+              statsErr instanceof Error ? statsErr.message : statsErr,
+            );
+          });
+        return;
+      }
+
       // Immediately notify client so Match Detail opens with 3 Rank Badges + ECharts in ~1–2s!
       emitAnalysisTelemetryReady(params.userId, {
         userMatchId: params.userMatchId,
@@ -423,31 +550,6 @@ export function enqueueReplayProcessing(params: {
       });
 
       // PHASE 2 — Parallel 2D Minimap Storage Upload + Gemini Multimodal Coach Fill
-      const minimapUploadPromise = Promise.all(
-        (parseRes.minimap_images ?? []).map(async (mm): Promise<MinimapAssetDTO | null> => {
-          try {
-            const pngBuf = Buffer.from(mm.png_base64, "base64");
-            const objKey = `minimaps/${match.replayHash}_p${resolvedSlot}_${mm.engagement_id}.png`;
-            await storageAdapter.saveBuffer(objKey, pngBuf, "image/png");
-            return {
-              engagementId: mm.engagement_id,
-              timestampSec: mm.timestamp_sec,
-              endSec: mm.end_sec,
-              objectKey: objKey,
-              imageUrl: `/api/v1/replays/${String(match._id)}/minimap/${encodeURIComponent(mm.engagement_id)}?slot=${resolvedSlot}`,
-              tradeRatio: mm.trade_ratio,
-              playerLostValue: mm.player_lost_value,
-              opponentLostValue: mm.opponent_lost_value,
-              topUnitsLost: mm.top_units_lost ?? [],
-              locationHint: mm.location_hint ?? "",
-            };
-          } catch (mmErr) {
-            console.warn("[TZP.GG Worker] Failed to save minimap asset:", mmErr);
-            return null;
-          }
-        }),
-      );
-
       const [savedMinimaps, coachRes] = await Promise.all([
         minimapUploadPromise,
         callPythonCoachOnly({

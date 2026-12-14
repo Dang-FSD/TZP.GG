@@ -68,6 +68,9 @@ export const AnalysisStatusSchema = z.enum([
 ]);
 export type AnalysisStatus = z.infer<typeof AnalysisStatusSchema>;
 
+export const CoachSkippedReasonSchema = z.enum(["BETA_DAILY_QUOTA_REACHED"]);
+export type CoachSkippedReason = z.infer<typeof CoachSkippedReasonSchema>;
+
 /** Immutable shared match document (no ownership or fixed perspective). */
 export const MatchSchema = z.object({
   id: z.string(),
@@ -203,6 +206,7 @@ export const ReplayAnalysisViewSchema = z.object({
     .nullable()
     .optional(),
   errorMessage: z.string().nullable().optional(),
+  coachSkippedReason: CoachSkippedReasonSchema.nullable().optional(),
 });
 export type ReplayAnalysisViewDTO = z.infer<typeof ReplayAnalysisViewSchema>;
 
@@ -217,6 +221,8 @@ export const MatchDetailResponseSchema = z.object({
   processing: z.boolean().optional(),
   localizing: z.boolean().optional(),
   localeFallback: z.boolean().optional(),
+  coachSkippedReason: CoachSkippedReasonSchema.nullable().optional(),
+  betaDailyAiLimit: z.number().int().min(1).optional(),
 });
 export type MatchDetailResponseDTO = z.infer<typeof MatchDetailResponseSchema>;
 

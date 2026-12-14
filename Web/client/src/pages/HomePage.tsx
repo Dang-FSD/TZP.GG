@@ -1,10 +1,12 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
 import {
+  ArrowRight,
   CheckCircle2,
   FileUp,
   History,
   Loader2,
+  MonitorDown,
   Sparkles,
   Target,
   XCircle,
@@ -352,6 +354,15 @@ export function HomePage() {
                   }`}
             </span>
           </div>
+
+          <Link
+            to="/download"
+            className="mb-4 inline-flex items-center gap-1.5 rounded-lg border border-amber-500/30 bg-amber-500/10 px-3 py-1.5 text-[11px] font-bold text-amber-200 transition hover:border-amber-400/50 hover:bg-amber-500/20 hover:text-white"
+          >
+            <MonitorDown className="h-3.5 w-3.5 shrink-0 text-amber-300" />
+            {t("download.ctaSecondary")}
+            <ArrowRight className="h-3 w-3 shrink-0" />
+          </Link>
 
           {!user && (
             <form

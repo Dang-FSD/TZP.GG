@@ -1,5 +1,6 @@
 import type {
   AgentDeviceDTO,
+  BetaProgressSnapshotDTO,
   CoachNoteDTO,
   CoachingOverviewDTO,
   CreateCoachNoteInput,
@@ -14,7 +15,14 @@ import type {
   UpdateShareInput,
 } from "@tzp/shared-types";
 
-const API_BASE = (import.meta.env.VITE_API_URL as string | undefined) || "";
+const API_BASE = ((import.meta.env.VITE_API_URL as string | undefined) || "")
+  .trim()
+  .replace(/\/+$/, "");
+
+/** Build the full Battle.net OAuth2 entry URL (works both behind local Vite proxy and on Vercel). */
+export function getBnetLoginUrl(): string {
+  return `${API_BASE}/api/v1/auth/bnet`;
+}
 
 function getStoredToken(): string | null {
   return localStorage.getItem("tzp_token");
@@ -203,6 +211,17 @@ export const api = {
   getProfileStats: (range = 20, race = "ALL", region = "ALL", locale: Locale = "en") => {
     const params = new URLSearchParams({ range: String(range), race, region, locale });
     return apiFetch<ProfileStatsDTO>(`/api/v1/profile/stats?${params.toString()}`);
+  },
+
+  /** DEPLOY-6: Closed Beta Before → After snapshot (requires auth). */
+  getBetaSnapshot: (race = "ALL", anonymize = false) => {
+    const params = new URLSearchParams({
+      race,
+      anonymize: anonymize ? "true" : "false",
+    });
+    return apiFetch<BetaProgressSnapshotDTO>(
+      `/api/v1/profile/beta-snapshot?${params.toString()}`,
+    );
   },
 
   getCoachingOverview: (range = 20, shareCode?: string) => {

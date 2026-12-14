@@ -1,7 +1,10 @@
 import { io, type Socket } from "socket.io-client";
 import type { ClientToServerEvents, ServerToClientEvents } from "@tzp/shared-types";
 
-const SOCKET_URL = (import.meta.env.VITE_API_URL as string | undefined) || undefined;
+const SOCKET_URL =
+  ((import.meta.env.VITE_SOCKET_URL as string | undefined) || "").trim().replace(/\/+$/, "") ||
+  ((import.meta.env.VITE_API_URL as string | undefined) || "").trim().replace(/\/+$/, "") ||
+  undefined;
 
 type TzpSocket = Socket<ServerToClientEvents, ClientToServerEvents>;
 

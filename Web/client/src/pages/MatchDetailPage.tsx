@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Link, useParams } from "react-router-dom";
-import { ArrowLeft, Loader2, RefreshCw } from "lucide-react";
+import { ArrowLeft, Info, Loader2, RefreshCw } from "lucide-react";
 import type {
   AnalysisCompletedPayload,
   AnalysisTelemetryReadyPayload,
@@ -9,6 +9,7 @@ import type {
 } from "@tzp/shared-types";
 import { useAuth } from "../app/AuthContext";
 import { MatchDetailView } from "../components/coach/MatchDetailView";
+import { getDemoFallbackSnapshot } from "../data/demoFallbackSnapshot";
 import { useI18n } from "../i18n";
 import { api } from "../lib/api";
 import { getSocket, onSocketConnect } from "../lib/socket";
@@ -54,7 +55,25 @@ export function MatchDetailPage({ mode }: MatchDetailPageProps) {
       try {
         let next: MatchDetailResponseDTO | null = null;
         if (mode === "demo") {
-          next = await api.getDemoMatch(activeLoc);
+          // DEPLOY-3: `/demo` must render instantly even while the free-tier backend
+          // cold-starts. If the request has not answered within 3s (or fails because
+          // the server is asleep), fall back to the bundled snapshot right away.
+          let demoTimer: number | undefined;
+          try {
+            next = await Promise.race([
+              api.getDemoMatch(activeLoc),
+              new Promise<MatchDetailResponseDTO>((resolve) => {
+                demoTimer = window.setTimeout(
+                  () => resolve(getDemoFallbackSnapshot(activeLoc)),
+                  3000,
+                );
+              }),
+            ]);
+          } catch {
+            next = getDemoFallbackSnapshot(activeLoc);
+          } finally {
+            if (demoTimer !== undefined) window.clearTimeout(demoTimer);
+          }
         } else if (mode === "shared" && shareId) {
           next = await api.getSharedMatch(shareId, activeLoc);
         } else if (mode === "owned" && userMatchId) {
@@ -253,6 +272,10 @@ export function MatchDetailPage({ mode }: MatchDetailPageProps) {
     );
   }
 
+  const quotaReached =
+    detail.coachSkippedReason === "BETA_DAILY_QUOTA_REACHED" ||
+    detail.analysis?.coachSkippedReason === "BETA_DAILY_QUOTA_REACHED";
+
   return (
     <div className="space-y-4">
       {backLink}
@@ -261,6 +284,19 @@ export function MatchDetailPage({ mode }: MatchDetailPageProps) {
         <div className="flex items-center gap-2 rounded-xl border border-sky-500/35 bg-sky-950/35 px-4 py-2.5 text-xs font-semibold text-sky-200">
           <Loader2 className="h-4 w-4 animate-spin text-sky-400" />
           {t("match.autoTranslating")}
+        </div>
+      )}
+      {quotaReached && (
+        <div className="flex items-start gap-2.5 rounded-xl border border-amber-500/35 bg-amber-950/30 px-4 py-3 text-xs text-amber-100">
+          <Info className="mt-0.5 h-4 w-4 shrink-0 text-amber-300" />
+          <div className="space-y-0.5">
+            <div className="font-bold text-amber-200">
+              {t("beta.quotaReachedTitle", { limit: detail.betaDailyAiLimit ?? 12 })}
+            </div>
+            <p className="leading-relaxed text-amber-100/85">
+              {t("beta.quotaReachedBody", { limit: detail.betaDailyAiLimit ?? 12 })}
+            </p>
+          </div>
         </div>
       )}
       {softErrorBanner}

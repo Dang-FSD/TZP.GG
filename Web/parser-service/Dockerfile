@@ -9,4 +9,4 @@ RUN uv sync --frozen --no-dev
 COPY app ./app
 
 EXPOSE 8001
-CMD ["uv", "run", "uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8001"]
+CMD ["sh", "-c", "uv run uvicorn app.main:app --host 0.0.0.0 --port ${PORT:-8001} --workers 1"]

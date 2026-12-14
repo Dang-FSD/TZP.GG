@@ -5,6 +5,7 @@ import {
   BookOpen,
   Check,
   ChevronDown,
+  Download,
   Globe,
   GraduationCap,
   HeartHandshake,
@@ -23,6 +24,27 @@ import {
 import { useAuth } from "../app/AuthContext";
 import { useI18n } from "../i18n";
 import { COMING_SOON_LANGUAGES, SUPPORTED_LANGUAGES } from "../i18n/languages";
+import { getBnetLoginUrl } from "../lib/api";
+
+const INVITE_STORAGE_KEY = "tzp_invite_code";
+
+function readStoredInviteCode(): string {
+  try {
+    return (localStorage.getItem(INVITE_STORAGE_KEY) || "").trim().toUpperCase();
+  } catch {
+    return "";
+  }
+}
+
+function buildBnetHref(inviteCode: string): string {
+  const base = getBnetLoginUrl();
+  const clean = inviteCode.trim().toUpperCase();
+  return clean ? `${base}?invite=${encodeURIComponent(clean)}` : base;
+}
+
+function getRedeemInviteUrl(): string {
+  return getBnetLoginUrl().replace(/\/bnet$/, "/redeem-invite");
+}
 
 export function Navbar() {
   const { user, locale, setLocale, loginAsGuest, logout, bnetOAuthEnabled } = useAuth();
@@ -33,9 +55,12 @@ export function Navbar() {
   const [showLangMenu, setShowLangMenu] = useState(false);
   const [showMobileMenu, setShowMobileMenu] = useState(false);
   const [charInput, setCharInput] = useState("");
+  const [inviteInput, setInviteInput] = useState<string>(() => readStoredInviteCode());
+  const [inviteError, setInviteError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const moreRef = useRef<HTMLDivElement | null>(null);
   const langRef = useRef<HTMLDivElement | null>(null);
+  const autoRedeemedRef = useRef<string>("");
 
   const currentLang =
     SUPPORTED_LANGUAGES.find((l) => l.code === locale) ?? SUPPORTED_LANGUAGES[0];
@@ -59,12 +84,93 @@ export function Navbar() {
     return () => document.removeEventListener("mousedown", onDocClick);
   }, []);
 
+  useEffect(() => {
+    const params = new URLSearchParams(location.search);
+    const inviteParam = params.get("invite")?.trim().toUpperCase();
+    if (!inviteParam) return;
+    try {
+      localStorage.setItem(INVITE_STORAGE_KEY, inviteParam);
+    } catch {
+      // Ignore storage errors in restricted browsing modes
+    }
+    setInviteInput(inviteParam);
+    setInviteError(null);
+    params.delete("invite");
+    const nextSearch = params.toString();
+    const cleanUrl = `${location.pathname}${nextSearch ? `?${nextSearch}` : ""}${location.hash}`;
+    window.history.replaceState({}, "", cleanUrl);
+  }, [location.pathname, location.search, location.hash]);
+
+  useEffect(() => {
+    if (!user?.userId) return;
+    const storedCode = readStoredInviteCode();
+    if (!storedCode) return;
+    const attemptKey = `${user.userId}:${storedCode}`;
+    if (autoRedeemedRef.current === attemptKey) return;
+    autoRedeemedRef.current = attemptKey;
+
+    const token = localStorage.getItem("tzp_token");
+    if (!token) return;
+    void fetch(getRedeemInviteUrl(), {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${token}`,
+      },
+      body: JSON.stringify({ inviteCode: storedCode }),
+    })
+      .then((resp) => {
+        if (resp.ok) {
+          localStorage.removeItem(INVITE_STORAGE_KEY);
+        }
+      })
+      .catch(() => {
+        // Non-blocking background invite redemption
+      });
+  }, [user?.userId, inviteInput]);
+
+  const handleInviteChange = (value: string) => {
+    const cleaned = value.toUpperCase();
+    setInviteInput(cleaned);
+    setInviteError(null);
+    try {
+      if (cleaned.trim()) {
+        localStorage.setItem(INVITE_STORAGE_KEY, cleaned.trim());
+      } else {
+        localStorage.removeItem(INVITE_STORAGE_KEY);
+      }
+    } catch {
+      // Ignore storage errors
+    }
+  };
+
   const handleQuickLogin = async (e: React.FormEvent) => {
     e.preventDefault();
     if (charInput.trim().length < 2) return;
     setBusy(true);
+    setInviteError(null);
     try {
       await loginAsGuest(charInput.trim());
+      const trimmedInvite = inviteInput.trim().toUpperCase();
+      if (trimmedInvite) {
+        const token = localStorage.getItem("tzp_token");
+        if (token) {
+          const resp = await fetch(getRedeemInviteUrl(), {
+            method: "POST",
+            headers: {
+              "Content-Type": "application/json",
+              Authorization: `Bearer ${token}`,
+            },
+            body: JSON.stringify({ inviteCode: trimmedInvite }),
+          });
+          if (resp.ok) {
+            localStorage.removeItem(INVITE_STORAGE_KEY);
+          } else {
+            setInviteError(t("beta.inviteInvalid"));
+            return;
+          }
+        }
+      }
       setShowQuickLogin(false);
       setCharInput("");
     } finally {
@@ -79,7 +185,7 @@ export function Navbar() {
         : "text-slate-300 hover:bg-slate-800/70 hover:text-white"
     }`;
 
-  const morePaths = ["/scouting", "/coaching", "/live", "/devices", "/demo", "/about"];
+  const morePaths = ["/download", "/scouting", "/coaching", "/live", "/devices", "/demo", "/about"];
   const moreActive = morePaths.includes(location.pathname);
 
   return (
@@ -93,6 +199,12 @@ export function Navbar() {
               </div>
               <span className="text-base font-extrabold tracking-tight text-white">
                 TZP<span className="text-sky-400">.GG</span>
+              </span>
+              <span
+                title={t("beta.tooltip")}
+                className="shrink-0 rounded border border-amber-400/40 bg-amber-500/15 px-1.5 py-0.5 text-[9px] font-black tracking-wider text-amber-300 uppercase"
+              >
+                {t("beta.badge")}
               </span>
             </Link>
 
@@ -143,6 +255,18 @@ export function Navbar() {
 
                 {showMoreMenu && (
                   <div className="absolute left-0 mt-2 w-56 rounded-xl border border-slate-800 bg-[#0e1526]/98 p-1.5 shadow-2xl shadow-black/60 backdrop-blur-xl">
+                    <Link
+                      to="/download"
+                      className="flex items-center gap-2.5 rounded-lg bg-amber-500/10 px-3 py-2 text-xs font-semibold text-amber-100 ring-1 ring-inset ring-amber-500/25 transition hover:bg-amber-500/20 hover:text-white"
+                    >
+                      <Download className="h-4 w-4 text-amber-300" />
+                      <div>
+                        <div>{t("nav.download")}</div>
+                        <div className="text-[10px] font-normal text-amber-200/70">
+                          {t("nav.downloadDesc")}
+                        </div>
+                      </div>
+                    </Link>
                     <Link
                       to="/scouting"
                       className="flex items-center gap-2.5 rounded-lg px-3 py-2 text-xs font-semibold text-slate-200 transition hover:bg-slate-800/80 hover:text-white xl:hidden"
@@ -338,7 +462,7 @@ export function Navbar() {
             ) : (
               <div className="flex shrink-0 items-center gap-2">
                 <a
-                  href="/api/v1/auth/bnet"
+                  href={buildBnetHref(inviteInput)}
                   onClick={(e) => {
                     if (!bnetOAuthEnabled) {
                       e.preventDefault();
@@ -384,6 +508,14 @@ export function Navbar() {
               </button>
             </div>
             <nav className="flex flex-col gap-1 overflow-y-auto">
+              <Link
+                to="/download"
+                onClick={() => setShowMobileMenu(false)}
+                className={`${navLinkClass("/download")} bg-amber-500/10 text-amber-200 ring-1 ring-inset ring-amber-500/25`}
+              >
+                <Download className="h-3.5 w-3.5 shrink-0 text-amber-300" />
+                {t("nav.download")}
+              </Link>
               <Link to="/" onClick={() => setShowMobileMenu(false)} className={navLinkClass("/")}>
                 <Home className="h-3.5 w-3.5 shrink-0 text-slate-400" />
                 {t("nav.home")}
@@ -459,7 +591,7 @@ export function Navbar() {
             <div className="mt-4 space-y-2">
               {bnetOAuthEnabled ? (
                 <a
-                  href="/api/v1/auth/bnet"
+                  href={buildBnetHref(inviteInput)}
                   className="flex w-full items-center justify-center gap-2 rounded-xl bg-[#0074E0] px-4 py-3 text-sm font-bold text-white shadow-lg shadow-blue-600/25 transition hover:bg-[#0086FF]"
                 >
                   <Shield className="h-4 w-4" />
@@ -502,10 +634,33 @@ export function Navbar() {
                 placeholder={t("nav.guestPlaceholder")}
                 className="w-full rounded-xl border border-slate-700 bg-slate-950 px-4 py-2.5 text-sm text-white placeholder-slate-500 focus:border-sky-500 focus:outline-none"
               />
+              <div className="space-y-1">
+                <label className="block text-[11px] font-semibold text-slate-400">
+                  {t("beta.inviteLabel")}
+                </label>
+                <input
+                  type="text"
+                  maxLength={64}
+                  value={inviteInput}
+                  onChange={(e) => handleInviteChange(e.target.value)}
+                  placeholder={t("beta.invitePlaceholder")}
+                  className="w-full rounded-xl border border-slate-700 bg-slate-950 px-4 py-2 text-xs font-mono tracking-wide text-amber-200 uppercase placeholder-slate-500 focus:border-amber-400 focus:outline-none"
+                />
+                {inviteError ? (
+                  <p className="text-[11px] font-medium text-rose-400">{inviteError}</p>
+                ) : inviteInput.trim() ? (
+                  <p className="text-[11px] text-emerald-400">
+                    {t("beta.inviteApplied", { code: inviteInput.trim().toUpperCase() })}
+                  </p>
+                ) : null}
+              </div>
               <div className="flex justify-end gap-2">
                 <button
                   type="button"
-                  onClick={() => setShowQuickLogin(false)}
+                  onClick={() => {
+                    setShowQuickLogin(false);
+                    setInviteError(null);
+                  }}
                   className="rounded-lg px-4 py-2 text-sm font-medium text-slate-300 hover:bg-slate-800"
                 >
                   {t("common.cancel")}

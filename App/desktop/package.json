@@ -2,18 +2,62 @@
   "name": "tzp-gg-desktop",
   "version": "0.4.0",
   "description": "TZP.GG Desktop App — OP.GG-style StarCraft II AI Coach, Warden-Safe Live Poller, Auto Replay Sync & Direct SC2 Replay Launcher",
+  "author": "TZP.GG Team",
   "main": "dist/main.js",
   "scripts": {
     "build": "tsc -p tsconfig.json",
+    "dist:win": "npm run build && electron-builder --win nsis portable --x64",
     "start": "npm run build && electron .",
     "dev": "npm run build && electron .",
     "typecheck": "tsc --noEmit -p tsconfig.json",
     "test": "tsc -p tsconfig.test.json && node --test dist-test/tests/sc2Poller.test.js dist-test/tests/replayWatcher.test.js dist-test/tests/sc2Launcher.test.js"
   },
+  "build": {
+    "appId": "gg.tzp.desktop",
+    "productName": "TZP.GG Companion",
+    "asar": true,
+    "directories": {
+      "output": "release"
+    },
+    "files": [
+      "dist/**/*",
+      "assets/**/*",
+      "package.json"
+    ],
+    "win": {
+      "icon": "assets/icon.ico",
+      "target": [
+        {
+          "target": "nsis",
+          "arch": [
+            "x64"
+          ]
+        },
+        {
+          "target": "portable",
+          "arch": [
+            "x64"
+          ]
+        }
+      ]
+    },
+    "nsis": {
+      "oneClick": false,
+      "perMachine": false,
+      "allowToChangeInstallationDirectory": true,
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true,
+      "artifactName": "TZP.GG-Setup-${version}.${ext}"
+    },
+    "portable": {
+      "artifactName": "TZP.GG-Portable-${version}.${ext}"
+    }
+  },
   "dependencies": {},
   "devDependencies": {
     "@types/node": "^22.10.0",
     "electron": "^35.1.5",
+    "electron-builder": "^26.0.12",
     "typescript": "^5.7.3"
   }
 }

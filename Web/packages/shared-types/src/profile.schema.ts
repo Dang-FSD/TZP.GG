@@ -239,6 +239,86 @@ export const RecurringFaultSchema = z.object({
 });
 export type RecurringFaultDTO = z.infer<typeof RecurringFaultSchema>;
 
+// ---------------------------------------------------------------------------
+// DEPLOY-6: Closed Beta "Before → After" progress snapshot.
+// ---------------------------------------------------------------------------
+
+/** Minimum analyzed 1v1 games before a snapshot can compare two windows. */
+export const BETA_SNAPSHOT_MIN_MATCHES = 4;
+
+export const BetaSnapshotMetricKeySchema = z.enum([
+  "workersAt5m",
+  "supplyBlockBefore6mSec",
+  "spendingQuotient",
+  "macroScore",
+]);
+export type BetaSnapshotMetricKey = z.infer<typeof BetaSnapshotMetricKeySchema>;
+
+export const BetaSnapshotMetricSchema = z.object({
+  key: BetaSnapshotMetricKeySchema,
+  baseline: z.number(),
+  current: z.number(),
+  delta: z.number(),
+  /** Relative change vs baseline; null when the baseline is zero. */
+  deltaPct: z.number().nullable(),
+  /** Direction-aware: true only when the metric moved in the good direction. */
+  improved: z.boolean(),
+});
+export type BetaSnapshotMetricDTO = z.infer<typeof BetaSnapshotMetricSchema>;
+
+export const BetaSnapshotTesterSchema = z.object({
+  displayName: z.string(),
+  battleTag: z.string().nullable(),
+  race: RaceSchema,
+  daysActive: z.number().int().min(0),
+  matchesAnalyzed: z.number().int().min(0),
+});
+export type BetaSnapshotTesterDTO = z.infer<typeof BetaSnapshotTesterSchema>;
+
+export const BetaSnapshotWindowSchema = z.object({
+  matches: z.number().int().min(1),
+  from: z.string(),
+  to: z.string(),
+});
+export type BetaSnapshotWindowDTO = z.infer<typeof BetaSnapshotWindowSchema>;
+
+export const BetaProgressSnapshotIneligibleSchema = z.object({
+  eligible: z.literal(false),
+  matchesCount: z.number().int().min(0),
+  minRequired: z.number().int().min(1),
+});
+export type BetaProgressSnapshotIneligibleDTO = z.infer<
+  typeof BetaProgressSnapshotIneligibleSchema
+>;
+
+export const BetaProgressSnapshotReadySchema = z.object({
+  eligible: z.literal(true),
+  /** True for the 4–5 game split-halves comparison. */
+  preliminary: z.boolean(),
+  matchesCount: z.number().int().min(BETA_SNAPSHOT_MIN_MATCHES),
+  minRequired: z.number().int().min(1),
+  race: z.string(),
+  anonymized: z.boolean(),
+  tester: BetaSnapshotTesterSchema,
+  baseline: BetaSnapshotWindowSchema,
+  current: BetaSnapshotWindowSchema,
+  metrics: z.array(BetaSnapshotMetricSchema),
+  macroRank: z.object({
+    baseline: AvgRankSummarySchema,
+    current: AvgRankSummarySchema,
+  }),
+  drillsPassed: z.number().int().min(0),
+  badgesEarned: z.number().int().min(0),
+  updatedAt: z.string(),
+});
+export type BetaProgressSnapshotReadyDTO = z.infer<typeof BetaProgressSnapshotReadySchema>;
+
+export const BetaProgressSnapshotSchema = z.discriminatedUnion("eligible", [
+  BetaProgressSnapshotIneligibleSchema,
+  BetaProgressSnapshotReadySchema,
+]);
+export type BetaProgressSnapshotDTO = z.infer<typeof BetaProgressSnapshotSchema>;
+
 export const CoachingOverviewSchema = z.object({
   mode: z.enum(["self", "coach_view"]),
   student: z.object({

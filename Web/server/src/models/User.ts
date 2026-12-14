@@ -87,6 +87,12 @@ export interface IUser extends Document {
     dailyAiCount: number;
     quotaResetAt: Date;
   };
+  betaApproved: boolean;
+  betaInviteCodeUsed: string | null;
+  aiQuotaUsage: {
+    utcDate: string;
+    count: number;
+  };
   createdAt: Date;
   updatedAt: Date;
 }
@@ -208,6 +214,12 @@ const UserSchema = new Schema<IUser>(
       plan: { type: String, enum: ["free", "pro", "coach"], default: "free" },
       dailyAiCount: { type: Number, default: 0 },
       quotaResetAt: { type: Date, default: () => new Date() },
+    },
+    betaApproved: { type: Boolean, default: false },
+    betaInviteCodeUsed: { type: String, default: null },
+    aiQuotaUsage: {
+      utcDate: { type: String, default: "" },
+      count: { type: Number, default: 0 },
     },
   },
   { timestamps: true },

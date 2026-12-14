@@ -21,6 +21,10 @@ export type ScoutRegion = (typeof SCOUT_REGIONS)[number];
 
 const SCOUT_REGION_STORAGE_KEY = "tzp_scout_region";
 const ACTIVE_USER_STORAGE_KEY = "tzp_active_user_id";
+/** Backend API base URL passed to Electron preload (never pass Vercel frontend origin). */
+const DESKTOP_API_BASE = ((import.meta.env.VITE_API_URL as string | undefined) || "")
+  .trim()
+  .replace(/\/+$/, "");
 
 interface AuthContextValue {
   user: SessionUser | null;
@@ -214,16 +218,23 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       })
       .catch(() => setDbConnected(false));
 
-    // Support Battle.net OAuth2 callback ?token=
-    const params = new URLSearchParams(window.location.search);
-    const urlToken = params.get("token");
+    // Support Battle.net OAuth2 callback via URL fragment (#token=...) or legacy ?token=...
+    const hashRaw = window.location.hash.startsWith("#")
+      ? window.location.hash.slice(1)
+      : window.location.hash;
+    const hashParams = new URLSearchParams(hashRaw);
+    const searchParams = new URLSearchParams(window.location.search);
+    const urlToken = hashParams.get("token") || searchParams.get("token");
     if (urlToken) {
       // A fresh OAuth login may belong to a different account: drop cached pages.
       clearSwrCache();
       activeUserIdRef.current = null;
       writeActiveUserId(null);
       localStorage.setItem("tzp_token", urlToken);
-      window.history.replaceState({}, "", window.location.pathname);
+      searchParams.delete("token");
+      const remainingSearch = searchParams.toString();
+      const cleanUrl = `${window.location.pathname}${remainingSearch ? `?${remainingSearch}` : ""}`;
+      window.history.replaceState({}, "", cleanUrl);
     }
 
     const token = localStorage.getItem("tzp_token");
@@ -256,8 +267,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
             reconnectSocketWithAuth();
             const bridge = getDesktopBridge();
             if (bridge) {
-              const serverUrl = (import.meta.env.VITE_API_URL as string | undefined) || window.location.origin;
-              void bridge.setAuthToken(token, serverUrl);
+              void bridge.setAuthToken(token, DESKTOP_API_BASE);
             }
           }
         })
@@ -279,7 +289,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
           reconnectSocketWithAuth();
           const bridge = getDesktopBridge();
           if (bridge) {
-            void bridge.setAuthToken(null, window.location.origin);
+            void bridge.setAuthToken(null, DESKTOP_API_BASE);
           }
         });
     }
@@ -327,8 +337,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     reconnectSocketWithAuth();
     const bridge = getDesktopBridge();
     if (bridge) {
-      const serverUrl = (import.meta.env.VITE_API_URL as string | undefined) || window.location.origin;
-      void bridge.setAuthToken(res.token, serverUrl);
+      void bridge.setAuthToken(res.token, DESKTOP_API_BASE);
     }
   };
 
@@ -342,7 +351,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     reconnectSocketWithAuth();
     const bridge = getDesktopBridge();
     if (bridge) {
-      void bridge.setAuthToken(null, window.location.origin);
+      void bridge.setAuthToken(null, DESKTOP_API_BASE);
     }
   };
 

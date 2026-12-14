@@ -13,6 +13,12 @@ import {
 } from "@tzp/shared-types";
 import { isDbConnected } from "../../config/db.js";
 import { env } from "../../config/env.js";
+import {
+  BETA_DAILY_QUOTA_REASON,
+  consumeDailyAiQuota,
+  requireBetaAccess,
+} from "../../middleware/betaGuard.js";
+import { replayActionRateLimiter } from "../../middleware/rateLimit.js";
 import { CoachNoteModel } from "../../models/CoachNote.js";
 import { MatchModel, type IMatch } from "../../models/Match.js";
 import { ReplayAnalysisModel, type IReplayAnalysis } from "../../models/ReplayAnalysis.js";
@@ -232,6 +238,20 @@ function toAbsoluteImageUrl(url: string): string {
   return `${base}${url.startsWith("/") ? url : `/${url}`}`;
 }
 
+export function isQuotaSkippedAnalysis(
+  analysis:
+    | Partial<Pick<IReplayAnalysis, "errorMessage" | "validationWarnings">>
+    | null
+    | undefined,
+): boolean {
+  if (!analysis) return false;
+  if (analysis.errorMessage === BETA_DAILY_QUOTA_REASON) return true;
+  return (
+    Array.isArray(analysis.validationWarnings) &&
+    analysis.validationWarnings.includes(BETA_DAILY_QUOTA_REASON)
+  );
+}
+
 export function serializeDetail(
   userMatch: IUserMatch,
   match: IMatch,
@@ -240,6 +260,8 @@ export function serializeDetail(
   options: { localizing?: boolean; localeFallback?: boolean; processing?: boolean } = {},
 ): MatchDetailResponseDTO {
   const stale = isAnalysisStale(analysis);
+  const quotaSkipped = isQuotaSkippedAnalysis(analysis);
+  const coachSkippedReason = quotaSkipped ? BETA_DAILY_QUOTA_REASON : null;
   return {
     isDemo: false,
     needsReanalysis: stale,
@@ -292,15 +314,20 @@ export function serializeDetail(
           })),
           validationWarnings: analysis.validationWarnings ?? [],
           tokenUsage: serializeTokenUsage(analysis.tokenUsage),
-          errorMessage: analysis.errorMessage ?? null,
+          errorMessage: quotaSkipped ? null : (analysis.errorMessage ?? null),
+          coachSkippedReason,
         }
       : null,
     notes,
     processing:
       options.processing ??
-      (analysis ? ["QUEUED", "PARSED_READY", "AI_ANALYZING"].includes(analysis.status) : false),
+      (analysis
+        ? !quotaSkipped && ["QUEUED", "PARSED_READY", "AI_ANALYZING"].includes(analysis.status)
+        : false),
     localizing: options.localizing ?? false,
     localeFallback: options.localeFallback ?? false,
+    coachSkippedReason,
+    betaDailyAiLimit: env.BETA_DAILY_AI_LIMIT,
   };
 }
 
@@ -525,6 +552,26 @@ async function generateLocalizedAnalysis(
     };
 
     try {
+      const quota = await consumeDailyAiQuota(String(userMatch.userId));
+      if (!quota.allowed) {
+        const minimapAssets = await persistMinimapImages().catch(() => storedAssets);
+        return upsertAnalysis(
+          { matchId: userMatch.matchId, perspectivePlayerSlot: targetSlot, locale },
+          {
+            $set: {
+              status: "PARSED_READY",
+              schemaVersion: summary.schema_version || ANALYSIS_SCHEMA_VERSION,
+              parserVersion: "0.4.0",
+              promptVersion: CURRENT_AI_PROMPT_VERSION,
+              deterministicSummary: summary,
+              minimapAssets,
+              validationWarnings: [BETA_DAILY_QUOTA_REASON],
+              errorMessage: BETA_DAILY_QUOTA_REASON,
+            },
+          },
+        );
+      }
+
       if (usedStoredSummary) {
         const loaded = await Promise.all(
           storedAssets.slice(0, 2).map(async (asset): Promise<PythonMinimapImage | null> => {
@@ -675,8 +722,16 @@ async function isMatchActivelyProcessing(match: IMatch, slot: 1 | 2): Promise<bo
     perspectivePlayerSlot: slot,
   })
     .sort({ updatedAt: -1 })
-    .select("status updatedAt")
-    .lean()) as unknown as { status: string; updatedAt: Date } | null;
+    .select("status updatedAt errorMessage validationWarnings")
+    .lean()) as unknown as {
+    status: string;
+    updatedAt: Date;
+    errorMessage?: string;
+    validationWarnings?: string[];
+  } | null;
+  if (isQuotaSkippedAnalysis(latest)) {
+    return false;
+  }
   return Boolean(
     latest &&
       ["QUEUED", "AI_ANALYZING", "PARSED_READY"].includes(latest.status) &&
@@ -723,6 +778,9 @@ async function resolveAnalysisForLocale(
     locale,
   });
   if (isAnalysisReadyForLocale(requested)) {
+    return { analysis: requested, localizing: false, localeFallback: false, processing: false };
+  }
+  if (requested?.deterministicSummary && isQuotaSkippedAnalysis(requested)) {
     return { analysis: requested, localizing: false, localeFallback: false, processing: false };
   }
 
@@ -775,7 +833,12 @@ async function resolveAnalysisForLocale(
 }
 
 /** 1. SHA-256 Deduplication + Independent `user_matches` Creation + Presigned PUT URL */
-replayRouter.post("/replays/upload-init", requireUserOrAgentUpload, async (req, res) => {
+replayRouter.post(
+  "/replays/upload-init",
+  replayActionRateLimiter,
+  requireUserOrAgentUpload,
+  requireBetaAccess,
+  async (req, res) => {
   if (!isDbConnected()) {
     res.status(503).json({
       error: "DB_UNAVAILABLE",
@@ -933,7 +996,11 @@ replayRouter.post("/replays/upload-init", requireUserOrAgentUpload, async (req, 
 });
 
 /** 2. Trigger Asynchronous In-Process Worker (Parse -> 3-Layer -> Gemini Coach) */
-replayRouter.post("/replays/:userMatchId/process", requireUserOrAgentUpload, async (req, res) => {
+replayRouter.post(
+  "/replays/:userMatchId/process",
+  requireUserOrAgentUpload,
+  requireBetaAccess,
+  async (req, res) => {
   if (!isDbConnected()) {
     res.status(503).json({
       error: "DB_UNAVAILABLE",
@@ -1031,7 +1098,12 @@ replayRouter.post("/replays/:userMatchId/process", requireUserOrAgentUpload, asy
 });
 
 /** 2b. Force Re-analyze an existing match with the latest schema v2.0 & AI Coach prompt */
-replayRouter.post("/replays/:matchId/reanalyze", requireAuth, async (req, res) => {
+replayRouter.post(
+  "/replays/:matchId/reanalyze",
+  replayActionRateLimiter,
+  requireAuth,
+  requireBetaAccess,
+  async (req, res) => {
   if (req.params.matchId === "demo-user-match-tvt" || req.params.matchId === "demo-match-tvt") {
     const loc = req.body?.locale === "vi" ? "vi" : "en";
     res.status(200).json({ status: "COMPLETED", isDemo: true, detail: getDemoMatchDetail(loc) });
