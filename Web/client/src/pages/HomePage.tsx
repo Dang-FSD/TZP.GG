@@ -28,7 +28,7 @@ import {
   raceBadgeClass,
   sha256File,
 } from "../lib/format";
-import { getSocket } from "../lib/socket";
+import { getSocket, onSocketConnect } from "../lib/socket";
 import { getSwrCache, setSwrCache } from "../lib/swrCache";
 
 export function HomePage() {
@@ -106,6 +106,11 @@ export function HomePage() {
 
   useEffect(() => {
     const socket = getSocket();
+    const unsubscribeConnect = onSocketConnect(() => {
+      if (trackedMatchIdRef.current) {
+        socket.emit("room:join_match", trackedMatchIdRef.current);
+      }
+    });
 
     const isTracked = (userMatchId: string) => trackedMatchIdRef.current === userMatchId;
 
@@ -135,6 +140,7 @@ export function HomePage() {
     const onTelemetryReady = (payload: AnalysisTelemetryReadyPayload) => {
       loadDashboard();
       if (!isTracked(payload.userMatchId)) return;
+      trackedMatchIdRef.current = null;
       setUploadState({
         busy: false,
         step: "PARSED_READY",
@@ -157,6 +163,7 @@ export function HomePage() {
         );
         return;
       }
+      trackedMatchIdRef.current = null;
       setUploadState({
         busy: false,
         step: "COMPLETED",
@@ -169,6 +176,7 @@ export function HomePage() {
 
     const onFailed = (payload: { userMatchId?: string; userMessage: string }) => {
       if (payload.userMatchId && !isTracked(payload.userMatchId)) return;
+      trackedMatchIdRef.current = null;
       setUploadState({
         busy: false,
         step: "FAILED",
@@ -184,12 +192,77 @@ export function HomePage() {
     socket.on("analysis:failed", onFailed);
 
     return () => {
+      unsubscribeConnect();
       socket.off("analysis:progress", onProgress);
       socket.off("analysis:telemetry_ready", onTelemetryReady);
       socket.off("analysis:completed", onCompleted);
       socket.off("analysis:failed", onFailed);
     };
   }, [isVi, loadDashboard, navigate]);
+
+  // Fallback poll while waiting for a freshly uploaded replay on `/upload` so a
+  // missed Socket.io event (e.g. Render cold-start reconnect) never stalls at 30%.
+  useEffect(() => {
+    if (!uploadState.busy || !trackedMatchIdRef.current) return;
+    if (uploadState.step !== "QUEUED" && uploadState.step !== "PARSING" && uploadState.step !== "AI_COACHING") {
+      return;
+    }
+    const targetId = trackedMatchIdRef.current;
+    const pollStartedAt = Date.now();
+    const timer = window.setInterval(async () => {
+      if (trackedMatchIdRef.current !== targetId) {
+        window.clearInterval(timer);
+        return;
+      }
+      if (Date.now() - pollStartedAt > 180_000) {
+        window.clearInterval(timer);
+        trackedMatchIdRef.current = null;
+        setUploadState({
+          busy: false,
+          step: "FAILED",
+          progressPct: 0,
+          message: "",
+          error: isVi
+            ? "Xử lý quá 3 phút — vui lòng tải lại trang hoặc kiểm tra lịch sử trận bên dưới."
+            : "Processing exceeded 3 minutes — please reload or check your match history below.",
+        });
+        return;
+      }
+      try {
+        const fresh = await api.getMatchDetail(targetId, locale);
+        if (fresh.match.parseStatus === "FAILED" || fresh.analysis?.status === "FAILED") {
+          window.clearInterval(timer);
+          trackedMatchIdRef.current = null;
+          setUploadState({
+            busy: false,
+            step: "FAILED",
+            progressPct: 0,
+            message: "",
+            error: fresh.analysis?.errorMessage || fresh.match.parseError || "Processing failed",
+          });
+          return;
+        }
+        if (fresh.match.players.length > 0 || fresh.analysis?.status === "COMPLETED") {
+          window.clearInterval(timer);
+          trackedMatchIdRef.current = null;
+          loadDashboard();
+          setUploadState({
+            busy: false,
+            step: fresh.analysis?.status === "COMPLETED" ? "COMPLETED" : "PARSED_READY",
+            progressPct: fresh.analysis?.status === "COMPLETED" ? 100 : 75,
+            message: isVi
+              ? "Đã có chỉ số & 3 Huy hiệu Rank! Đang mở ngay..."
+              : "Ranks & charts ready! Opening report now...",
+            error: null,
+          });
+          navigate(`/matches/${targetId}`);
+        }
+      } catch {
+        // Ignore transient poll errors while server is warming up
+      }
+    }, 2500);
+    return () => window.clearInterval(timer);
+  }, [uploadState.busy, uploadState.step, isVi, locale, loadDashboard, navigate]);
 
   const handleFile = async (file: File) => {
     if (!file.name.toLowerCase().endsWith(".sc2replay")) {

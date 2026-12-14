@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import io
 import logging
 import re
+import threading
 import time
 from dataclasses import dataclass
 from typing import Literal
@@ -11,6 +13,7 @@ from typing import Literal
 from google import genai
 from google.genai import errors as genai_errors
 from google.genai import types
+from PIL import Image
 
 from app.config import get_gemini_fallback_models, get_settings
 from app.schemas.ai_report import AICoachReport, PositioningCritique
@@ -18,6 +21,54 @@ from app.schemas.summary import DeterministicSummary
 from app.vision.minimap_renderer import RenderedMinimapEngagement
 
 logger = logging.getLogger(__name__)
+
+# Cached Gemini clients keyed by (api_key, timeout_ms) for HTTP/2 keep-alive reuse.
+_REAL_GENAI_CLIENT_CLS = genai.Client
+_GENAI_CLIENT_CACHE: dict[tuple[str, int], genai.Client] = {}
+_GENAI_CLIENT_LOCK = threading.Lock()
+GEMINI_VISION_IMAGE_SIZE = 256
+
+
+def _get_genai_client(api_key: str, timeout_ms: int) -> genai.Client:
+    """Reuse a thread-safe genai.Client per (api_key, timeout_ms) for keep-alive speed.
+
+    Bypasses the cache whenever `genai.Client` is patched in unit tests.
+    """
+    if genai.Client is not _REAL_GENAI_CLIENT_CLS:
+        return genai.Client(
+            api_key=api_key,
+            http_options=types.HttpOptions(timeout=timeout_ms),
+        )
+    cache_key = (api_key, timeout_ms)
+    with _GENAI_CLIENT_LOCK:
+        client = _GENAI_CLIENT_CACHE.get(cache_key)
+        if client is None:
+            client = genai.Client(
+                api_key=api_key,
+                http_options=types.HttpOptions(timeout=timeout_ms),
+            )
+            _GENAI_CLIENT_CACHE[cache_key] = client
+        return client
+
+
+def _prepare_minimap_for_gemini(png_bytes: bytes) -> tuple[bytes, str]:
+    """Downscale 512x512 minimap PNG to a compact 256x256 JPEG for faster Gemini Vision calls."""
+    if not png_bytes:
+        return png_bytes, "image/png"
+    try:
+        with Image.open(io.BytesIO(png_bytes)) as img:
+            rgb = img.convert("RGB")
+            if rgb.width > GEMINI_VISION_IMAGE_SIZE or rgb.height > GEMINI_VISION_IMAGE_SIZE:
+                rgb.thumbnail(
+                    (GEMINI_VISION_IMAGE_SIZE, GEMINI_VISION_IMAGE_SIZE),
+                    Image.Resampling.LANCZOS,
+                )
+            buf = io.BytesIO()
+            rgb.save(buf, format="JPEG", quality=78, optimize=True)
+            return buf.getvalue(), "image/jpeg"
+    except (OSError, ValueError) as exc:
+        logger.warning("Minimap JPEG compression fallback to raw PNG: %s", exc)
+        return png_bytes, "image/png"
 
 
 class AICoachError(Exception):
@@ -105,7 +156,8 @@ def build_system_instruction(locale: Literal["vi", "en"] = "en") -> str:
         "including key_timestamps labels and notes, positioning_critique, strengths, verdicts, drills, and tips. "
         "Do not leave Vietnamese prose in English reports or English prose in Vietnamese reports. Only canonical "
         "StarCraft II terms, proper names, identifiers, and numeric values may remain unchanged.\n"
-        f"13. {lang_directive}"
+        f"13. {lang_directive}\n"
+        "14. CONCISENESS: Keep every explanation, note, and tip crisp (1-2 short sentences) so the player can scan the report quickly."
     )
 
 
@@ -185,7 +237,7 @@ def build_user_prompt(summary: DeterministicSummary) -> str:
     est = summary.estimated_performance_rank
     lo_bound = max(0, est.overall_score - 5)
     hi_bound = min(100, est.overall_score + 5)
-    compact_json = summary.model_dump_json(indent=None)
+    compact_json = summary.model_dump_json(indent=None, exclude_none=True)
     one_sided_block = ""
     if est.one_sided_match:
         one_sided_block = (
@@ -516,10 +568,7 @@ def generate_ai_coach_report(
             return False
         return (time.monotonic() - started_at) * 1000.0 > total_budget_ms
 
-    client = genai.Client(
-        api_key=api_key,
-        http_options=types.HttpOptions(timeout=settings.gemini_timeout_ms),
-    )
+    client = _get_genai_client(api_key=api_key, timeout_ms=settings.gemini_timeout_ms)
 
     response = None
     model_used = primary_model
@@ -539,8 +588,9 @@ def generate_ai_coach_report(
             + ". Populate `positioning_critique` for each attached engagement."
         ]
         for mm in minimap_images[:2]:
+            img_bytes, mime_type = _prepare_minimap_for_gemini(mm.png_bytes)
             parts.append(
-                types.Part.from_bytes(data=mm.png_bytes, mime_type="image/png")
+                types.Part.from_bytes(data=img_bytes, mime_type=mime_type)
             )
         contents = parts
 
@@ -644,6 +694,16 @@ def generate_ai_coach_report(
     usage = getattr(response, "usage_metadata", None)
     input_tokens = int(getattr(usage, "prompt_token_count", 0) or 0)
     output_tokens = int(getattr(usage, "candidates_token_count", 0) or 0)
+    elapsed_ms = (time.monotonic() - started_at) * 1000.0
+    logger.info(
+        "Gemini coach completed (model=%s, locale=%s, images=%d, in=%d, out=%d, elapsed=%.0fms)",
+        model_used,
+        active_locale,
+        len(minimap_images[:2]) if minimap_images else 0,
+        input_tokens,
+        output_tokens,
+        elapsed_ms,
+    )
 
     return CoachGenerationResult(
         report=validated_report,

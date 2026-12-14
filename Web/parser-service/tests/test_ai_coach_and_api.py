@@ -5,12 +5,15 @@ from unittest.mock import patch
 from fastapi.testclient import TestClient
 
 from app.ai.coach import (
+    GEMINI_VISION_IMAGE_SIZE,
     CoachGenerationResult,
     _build_generate_config,
+    _prepare_minimap_for_gemini,
     build_system_instruction,
     validate_and_sanitize_report,
 )
 from app.analytics.pipeline import build_deterministic_summary
+from app.config import DEFAULT_GEMINI_FALLBACK_MODELS, Settings
 from app.main import app
 from app.schemas.ai_report import (
     AICoachReport,
@@ -240,3 +243,30 @@ def test_fastapi_health_and_internal_auth_and_coach():
         files={"file": ("notes.txt", b"hello" * 200, "text/plain")},
     )
     assert bad_ext.status_code == 400
+
+
+def test_gemini_vision_minimap_downscales_to_compact_jpeg_and_fast_defaults():
+    import io
+
+    from PIL import Image
+
+    raw_buf = io.BytesIO()
+    Image.new("RGBA", (512, 512), (10, 15, 28, 255)).save(raw_buf, format="PNG")
+    raw_png = raw_buf.getvalue()
+
+    compact_bytes, mime = _prepare_minimap_for_gemini(raw_png)
+    assert mime == "image/jpeg"
+    with Image.open(io.BytesIO(compact_bytes)) as img:
+        assert img.size == (GEMINI_VISION_IMAGE_SIZE, GEMINI_VISION_IMAGE_SIZE)
+
+    # Empty bytes fall back cleanly without raising
+    empty_bytes, empty_mime = _prepare_minimap_for_gemini(b"")
+    assert empty_bytes == b""
+    assert empty_mime == "image/png"
+
+    # Fast default model & valid fallback chain (no non-existent model IDs)
+    defaults = Settings(_env_file=None)
+    assert defaults.gemini_model == "gemini-2.5-flash-lite"
+    assert defaults.gemini_thinking_budget == 0
+    assert "gemini-2.5-flash" in DEFAULT_GEMINI_FALLBACK_MODELS
+    assert "gemini-3.5-flash-lite" not in DEFAULT_GEMINI_FALLBACK_MODELS

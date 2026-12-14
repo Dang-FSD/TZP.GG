@@ -139,7 +139,8 @@ export function MatchDetailPage({ mode }: MatchDetailPageProps) {
   }, [mode, userMatchId, detail, locale, autoTranslating, load]);
 
   // While the replay is still being parsed (`players` is empty), re-join the match
-  // room on every socket reconnect and refresh as soon as telemetry arrives.
+  // room on every socket reconnect and refresh as soon as telemetry arrives,
+  // with a lightweight 2.5s fallback poll in case Socket.io dropped the event.
   useEffect(() => {
     if (!detail || detail.isDemo || detail.match.players.length > 0) return;
     const id = detail.userMatch.id;
@@ -151,8 +152,19 @@ export function MatchDetailPage({ mode }: MatchDetailPageProps) {
     };
     socket.on("analysis:telemetry_ready", onUpdate);
     socket.on("analysis:completed", onUpdate);
+
+    const pollStartedAt = Date.now();
+    const pollTimer = window.setInterval(() => {
+      if (Date.now() - pollStartedAt > 180_000) {
+        window.clearInterval(pollTimer);
+        return;
+      }
+      void load();
+    }, 2500);
+
     return () => {
       unsubscribeConnect();
+      window.clearInterval(pollTimer);
       socket.off("analysis:telemetry_ready", onUpdate);
       socket.off("analysis:completed", onUpdate);
       socket.emit("room:leave_match", id);

@@ -249,6 +249,21 @@ export function MatchDetailView({
   // Single analysis-event subscription: handles explicit Re-analyze progress and
   // Phase 2 AI streaming fill (the two old `analysis:completed` listeners are
   // merged here), with a hard 3-minute poll ceiling (CLI-R07).
+  const isQuotaSkipped =
+    detail.coachSkippedReason === "BETA_DAILY_QUOTA_REACHED" ||
+    analysis?.coachSkippedReason === "BETA_DAILY_QUOTA_REACHED";
+  const isPendingAiFill =
+    !readOnlyShare &&
+    !detail.isDemo &&
+    !isQuotaSkipped &&
+    !analysis?.errorMessage &&
+    (detail.processing === true ||
+      detail.localizing === true ||
+      (!report &&
+        (analysis?.status === "QUEUED" ||
+          analysis?.status === "PARSED_READY" ||
+          analysis?.status === "AI_ANALYZING")));
+
   useEffect(() => {
     if (detail.isDemo) return;
     const socket = getSocket();
@@ -276,18 +291,23 @@ export function MatchDetailView({
     };
 
     const onFailed = (payload: { userMatchId: string; userMessage: string }) => {
-      if (payload.userMatchId !== userMatch.id || !reanalyzing) return;
-      setReanalyzeProgress({ pct: 0, message: "", error: payload.userMessage });
-      setReanalyzing(false);
+      if (payload.userMatchId !== userMatch.id) return;
+      if (reanalyzing) {
+        setReanalyzeProgress({ pct: 0, message: "", error: payload.userMessage });
+        setReanalyzing(false);
+        return;
+      }
+      void onRefresh(locale);
     };
 
     socket.on("analysis:progress", onProgress);
     socket.on("analysis:completed", onCompleted);
     socket.on("analysis:failed", onFailed);
 
-    // Fallback poll in case a Socket.io event arrived before the room join.
+    // Fallback poll in case a Socket.io event arrived before room join or dropped
+    // on Render Free during Phase 2 AI fill / background localization.
     let pollTimer: number | null = null;
-    if (reanalyzing) {
+    if (reanalyzing || isPendingAiFill) {
       const pollStartedAt = Date.now();
       pollTimer = window.setInterval(async () => {
         if (Date.now() - pollStartedAt > 180_000) {
@@ -295,32 +315,51 @@ export function MatchDetailView({
             window.clearInterval(pollTimer);
             pollTimer = null;
           }
-          setReanalyzeProgress({
-            pct: 0,
-            message: "",
-            error: isVi
-              ? "Phân tích lại quá 3 phút — vui lòng thử lại sau hoặc tải lại trang."
-              : "Re-analysis exceeded 3 minutes — please try again or reload the page.",
-          });
-          setReanalyzing(false);
+          if (reanalyzing) {
+            setReanalyzeProgress({
+              pct: 0,
+              message: "",
+              error: isVi
+                ? "Phân tích lại quá 3 phút — vui lòng thử lại sau hoặc tải lại trang."
+                : "Re-analysis exceeded 3 minutes — please try again or reload the page.",
+            });
+            setReanalyzing(false);
+          }
           return;
         }
         try {
           const fresh = await api.getMatchDetail(userMatch.id, locale);
-          if (fresh.analysis?.status === "COMPLETED" && !fresh.needsReanalysis) {
+          const freshQuotaSkipped =
+            fresh.coachSkippedReason === "BETA_DAILY_QUOTA_REACHED" ||
+            fresh.analysis?.coachSkippedReason === "BETA_DAILY_QUOTA_REACHED";
+          const freshReady =
+            fresh.analysis?.status === "COMPLETED" &&
+            Boolean(fresh.analysis.aiReport) &&
+            (!reanalyzing || !fresh.needsReanalysis);
+          const freshSettledNonReanalyze =
+            !reanalyzing &&
+            (freshQuotaSkipped ||
+              Boolean(fresh.analysis?.errorMessage) ||
+              (fresh.processing === false && fresh.localizing === false));
+
+          if (freshReady || freshSettledNonReanalyze) {
             if (pollTimer !== null) window.clearInterval(pollTimer);
             pollTimer = null;
             await onRefresh(locale);
-            setReanalyzing(false);
+            if (reanalyzing) setReanalyzing(false);
           } else if (fresh.analysis?.status === "FAILED") {
             if (pollTimer !== null) window.clearInterval(pollTimer);
             pollTimer = null;
-            setReanalyzeProgress({
-              pct: 0,
-              message: "",
-              error: fresh.analysis.errorMessage || "Re-analysis failed",
-            });
-            setReanalyzing(false);
+            if (reanalyzing) {
+              setReanalyzeProgress({
+                pct: 0,
+                message: "",
+                error: fresh.analysis.errorMessage || "Re-analysis failed",
+              });
+              setReanalyzing(false);
+            } else {
+              await onRefresh(locale);
+            }
           }
         } catch {
           // Ignore transient poll errors
@@ -335,7 +374,7 @@ export function MatchDetailView({
       socket.off("analysis:completed", onCompleted);
       socket.off("analysis:failed", onFailed);
     };
-  }, [reanalyzing, detail.isDemo, userMatch.id, isVi, locale, onRefresh]);
+  }, [reanalyzing, isPendingAiFill, detail.isDemo, userMatch.id, isVi, locale, onRefresh]);
 
   const handleReanalyze = async () => {
     if (detail.isDemo) {

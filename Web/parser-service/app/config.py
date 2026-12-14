@@ -7,8 +7,8 @@ from pydantic import Field, field_validator
 from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
 
 DEFAULT_GEMINI_FALLBACK_MODELS: tuple[str, ...] = (
-    "gemini-3.1-flash-lite",
-    "gemini-3.5-flash-lite",
+    "gemini-2.5-flash",
+    "gemini-2.0-flash",
 )
 
 
@@ -32,7 +32,8 @@ class Settings(BaseSettings):
     )
 
     gemini_api_key: str = ""
-    gemini_model: str = "gemini-2.5-flash"
+    # Fast low-latency default for structured SC2 coaching (~2-3x faster than 2.5-flash).
+    gemini_model: str = "gemini-2.5-flash-lite"
     # Comma/semicolon separated fallback models tried on 429/404/not-found.
     gemini_fallback_models: Annotated[list[str], NoDecode] = Field(
         default_factory=lambda: list(DEFAULT_GEMINI_FALLBACK_MODELS)
@@ -40,10 +41,10 @@ class Settings(BaseSettings):
     # Total wall-clock budget (ms) across all models/retries of one Gemini
     # call; kept below the Node server timeout so we stop burning tokens
     # after the caller has already given up. <= 0 disables the budget.
-    gemini_total_budget_ms: int = 40_000
+    gemini_total_budget_ms: int = 38_000
     # Disable/minimize thinking tokens by default so structured coaching returns in ~3-8s
     gemini_thinking_budget: int = 0
-    gemini_timeout_ms: int = 30_000
+    gemini_timeout_ms: int = 20_000
     gemini_max_retries: int = 2
     internal_api_secret: str = "dev-internal-secret-change-me"
     default_locale: Literal["vi", "en"] = "en"
