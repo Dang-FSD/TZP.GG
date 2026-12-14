@@ -34,6 +34,7 @@ if (!gotSingleInstanceLock) {
 app.setAppUserModelId("gg.tzp.desktop");
 import {
   fetchDesktopUpdateAvailable,
+  isAllowedInAppAuthUrl as checkAllowedInAppAuthUrl,
   resolveRuntimeUrls,
   sanitizeConfiguredApiUrl,
   type DesktopUpdateAvailable,
@@ -545,6 +546,41 @@ function refreshWatchedFolders(): void {
   broadcastStatus();
 }
 
+function isAllowedInAppAuthUrl(rawUrl: string): boolean {
+  return checkAllowedInAppAuthUrl(rawUrl, {
+    webUrl: DEFAULT_WEB_URL,
+    apiUrls: [DEFAULT_API_URL, config.serverUrl].filter(Boolean),
+    allowFileProtocol: process.env.TZP_USE_DIST === "1",
+  });
+}
+
+function openExternalSafe(rawUrl: string): void {
+  if (/^https?:|^mailto:/i.test(rawUrl.trim())) {
+    void shell.openExternal(rawUrl).catch(() => undefined);
+  }
+}
+
+function guardMainWindowNavigation(win: BrowserWindow): void {
+  // Keep TZP Web UI, backend OAuth endpoints (/api/v1/auth/*), and Battle.net /
+  // Blizzard login pages inside mainWindow so the full OAuth round-trip stays
+  // in Electron; all other external links (GitHub, Discord, Feedback...) still
+  // open in the system browser.
+  win.webContents.on("will-navigate", (event, url) => {
+    if (!isAllowedInAppAuthUrl(url)) {
+      event.preventDefault();
+      openExternalSafe(url);
+    }
+  });
+  win.webContents.setWindowOpenHandler(({ url }) => {
+    if (isAllowedInAppAuthUrl(url)) {
+      void win.loadURL(url).catch(() => undefined);
+      return { action: "deny" };
+    }
+    openExternalSafe(url);
+    return { action: "deny" };
+  });
+}
+
 function guardExternalNavigation(win: BrowserWindow): void {
   // Block navigation/window.open to foreign origins (they would inherit the
   // preload bridge); real external links go to the system browser instead.
@@ -595,7 +631,7 @@ function createWindow(): void {
     },
   });
 
-  guardExternalNavigation(mainWindow);
+  guardMainWindowNavigation(mainWindow);
 
   // Load local dev server (or built client dist when packaged)
   const localDistIndex = path.resolve(__dirname, "..", "..", "..", "Web", "client", "dist", "index.html");
