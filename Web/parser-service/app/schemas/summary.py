@@ -4,6 +4,7 @@ from typing import Literal
 
 from pydantic import BaseModel, Field
 
+MacroArchetype = Literal["1_base_allin", "2_base_timing", "standard_macro"]
 ArchetypeCategory = Literal[
     "macro",
     "timing_attack",
@@ -131,6 +132,8 @@ class MajorEngagement(BaseModel):
 class SnowballAnalysis(BaseModel):
     earliest_root_faults: list[RootFault] = Field(default_factory=list)
     major_engagements: list[MajorEngagement] = Field(default_factory=list)
+    qualified_engagements_count: int = 0
+    total_army_value_traded: int = 0
     harass_defense_breach: bool = False
     diagnostic_flags: list[str] = Field(default_factory=list)
     coaching_directive: str | None = None
@@ -196,6 +199,9 @@ class EstimatedPerformanceRank(BaseModel):
     one_sided_reason: str | None = None
     one_sided_reason_vi: str | None = None
     one_sided_reason_en: str | None = None
+    macro_archetype: MacroArchetype | None = None
+    raw_supply_block_sec: float | None = None
+    penalized_supply_block_sec: float | None = None
 
 
 class DeterministicSummary(BaseModel):

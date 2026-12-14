@@ -26,10 +26,14 @@ from typing import Any, Literal
 
 from app.core.extractor import (
     compute_file_sha256,
+    compute_phase_weighted_supply_block_sec,
     compute_player_spending_quotient,
     extract_supply_blocks_from_timeline,
+    filter_penalized_supply_blocks,
     infer_matchup,
     loops_to_sec,
+    reconstruct_supply_blocks_1s,
+    total_supply_block_sec,
 )
 from app.core.protocol_patcher import install_protocol_patches
 from app.schemas.telemetry import (
@@ -328,6 +332,142 @@ APPROX_UNIT_COSTS: dict[str, tuple[int, int]] = {
 
 COSMETIC_UPGRADE_PREFIXES = ("Spray", "Reward", "GameHeart", "Commander")
 
+# Canonical LotV supply provided upon structure/Overlord completion (excludes morphs)
+STRUCTURE_SUPPLY_PROVIDED: dict[str, int] = {
+    "CommandCenter": 15,
+    "Nexus": 15,
+    "Hatchery": 6,
+    "SupplyDepot": 8,
+    "SupplyDepotLowered": 8,
+    "Pylon": 8,
+}
+UNIT_SUPPLY_PROVIDED: dict[str, int] = {
+    "Overlord": 8,
+}
+
+# Canonical LotV supply consumed per unit (used for 1-second inter-checkpoint deltas)
+UNIT_SUPPLY_COST: dict[str, float] = {
+    "SCV": 1.0,
+    "Probe": 1.0,
+    "Drone": 1.0,
+    "Marine": 1.0,
+    "Marauder": 2.0,
+    "Reaper": 1.0,
+    "Ghost": 2.0,
+    "Hellion": 2.0,
+    "Hellbat": 2.0,
+    "HellionTank": 2.0,
+    "WidowMine": 2.0,
+    "WidowMineBurrowed": 2.0,
+    "Cyclone": 2.0,
+    "SiegeTank": 3.0,
+    "SiegeTankSieged": 3.0,
+    "Thor": 6.0,
+    "ThorAP": 6.0,
+    "VikingFighter": 2.0,
+    "VikingAssault": 2.0,
+    "Medivac": 2.0,
+    "Liberator": 3.0,
+    "LiberatorAG": 3.0,
+    "Banshee": 3.0,
+    "Raven": 2.0,
+    "Battlecruiser": 6.0,
+    "Zergling": 0.5,
+    "ZerglingBurrowed": 0.5,
+    "Baneling": 0.5,
+    "BanelingBurrowed": 0.5,
+    "Queen": 2.0,
+    "QueenBurrowed": 2.0,
+    "Roach": 2.0,
+    "RoachBurrowed": 2.0,
+    "Ravager": 3.0,
+    "RavagerBurrowed": 3.0,
+    "Hydralisk": 2.0,
+    "HydraliskBurrowed": 2.0,
+    "Lurker": 3.0,
+    "LurkerMP": 3.0,
+    "LurkerMPBurrowed": 3.0,
+    "Mutalisk": 2.0,
+    "Corruptor": 2.0,
+    "SwarmHostMP": 3.0,
+    "SwarmHostBurrowedMP": 3.0,
+    "Infestor": 2.0,
+    "InfestorBurrowed": 2.0,
+    "Viper": 3.0,
+    "Ultralisk": 6.0,
+    "UltraliskBurrowed": 6.0,
+    "BroodLord": 4.0,
+    "Zealot": 2.0,
+    "Adept": 2.0,
+    "Stalker": 2.0,
+    "Sentry": 2.0,
+    "HighTemplar": 2.0,
+    "DarkTemplar": 2.0,
+    "Archon": 4.0,
+    "Observer": 1.0,
+    "ObserverSiegeMode": 1.0,
+    "WarpPrism": 2.0,
+    "WarpPrismPhasing": 2.0,
+    "Immortal": 4.0,
+    "Colossus": 6.0,
+    "Disruptor": 4.0,
+    "Phoenix": 2.0,
+    "Oracle": 3.0,
+    "VoidRay": 4.0,
+    "Tempest": 5.0,
+    "Carrier": 6.0,
+    "Mothership": 8.0,
+}
+
+# Faster-speed training durations (seconds) used to estimate queue timestamp `t_birth - train_sec`
+UNIT_TRAIN_TIME_SEC: dict[str, int] = {
+    "SCV": 12,
+    "Probe": 12,
+    "Drone": 12,
+    "Marine": 18,
+    "Marauder": 21,
+    "Reaper": 32,
+    "Ghost": 29,
+    "Hellion": 21,
+    "Hellbat": 21,
+    "WidowMine": 21,
+    "Cyclone": 32,
+    "SiegeTank": 32,
+    "Thor": 43,
+    "VikingFighter": 30,
+    "Medivac": 30,
+    "Liberator": 43,
+    "Banshee": 43,
+    "Raven": 34,
+    "Battlecruiser": 64,
+    "Zergling": 17,
+    "Queen": 36,
+    "Roach": 19,
+    "Hydralisk": 24,
+    "Mutalisk": 24,
+    "Corruptor": 29,
+    "SwarmHostMP": 29,
+    "Infestor": 36,
+    "Viper": 29,
+    "Ultralisk": 39,
+    "Zealot": 27,
+    "Adept": 30,
+    "Stalker": 30,
+    "Sentry": 23,
+    "HighTemplar": 39,
+    "DarkTemplar": 39,
+    "Observer": 21,
+    "WarpPrism": 36,
+    "Immortal": 39,
+    "Colossus": 54,
+    "Disruptor": 36,
+    "Phoenix": 25,
+    "Oracle": 37,
+    "VoidRay": 43,
+    "Tempest": 43,
+    "Carrier": 64,
+}
+
 
 class ReplayParseError(Exception):
     """Domain error raised when a `.SC2Replay` cannot be decoded or is invalid."""
@@ -360,6 +500,8 @@ class _TrackedEntity:
     is_hallucination: bool = False
     build_event_idx: int | None = None
     base_instance: _BaseInstance | None = None
+    supply_provided_active: int = 0
+    supply_cost_counted: float = 0.0
 
 
 @dataclass
@@ -398,6 +540,15 @@ class TrackerEnrichment:
     )
     harass: dict[Literal[1, 2], _HarassCounters] = field(
         default_factory=lambda: {1: _HarassCounters(), 2: _HarassCounters()}
+    )
+    stats_checkpoints: dict[Literal[1, 2], list[tuple[int, float, float]]] = field(
+        default_factory=lambda: {1: [], 2: []}
+    )
+    cap_deltas: dict[Literal[1, 2], dict[int, float]] = field(
+        default_factory=lambda: {1: defaultdict(float), 2: defaultdict(float)}
+    )
+    used_deltas: dict[Literal[1, 2], dict[int, float]] = field(
+        default_factory=lambda: {1: defaultdict(float), 2: defaultdict(float)}
     )
     unit_deaths: list[UnitDeathRecord] = field(default_factory=list)
 
@@ -744,6 +895,9 @@ def _process_s2protocol_tracker_events(
                 continue
             slot = resolved_map[pid]
             stats = ev.get("m_stats") or {}
+            food_used_f = int(stats.get("m_scoreValueFoodUsed", 0)) / 4096.0
+            food_made_f = int(stats.get("m_scoreValueFoodMade", 0)) / 4096.0
+            out.stats_checkpoints[slot].append((sec, food_used_f, food_made_f))
             out.timelines[slot].append(
                 TelemetryPoint(
                     sec=sec,
@@ -758,8 +912,8 @@ def _process_s2protocol_tracker_events(
                     collection_rate_gas=float(
                         stats.get("m_scoreValueVespeneCollectionRate", 0.0)
                     ),
-                    supply_used=round(int(stats.get("m_scoreValueFoodUsed", 0)) / 4096.0),
-                    supply_cap=round(int(stats.get("m_scoreValueFoodMade", 0)) / 4096.0),
+                    supply_used=round(food_used_f),
+                    supply_cap=round(food_made_f),
                     active_bases=_active_bases_at_sec(out.bases[slot], sec),
                 )
             )
@@ -780,11 +934,14 @@ def _process_s2protocol_tracker_events(
 
             build_idx: int | None = None
             base_inst: _BaseInstance | None = None
+            supply_provided_active = 0
+            supply_cost_counted = 0.0
 
             if ev_name == "NNet.Replay.Tracker.SUnitBornEvent":
                 if sec <= 5 and unit_name in INIT_TOWN_HALL_NAMES:
                     if out.main_base_xy[slot] is None and raw_x is not None and raw_y is not None:
                         out.main_base_xy[slot] = (raw_x, raw_y)
+                    supply_provided_active = STRUCTURE_SUPPLY_PROVIDED.get(unit_name, 0)
                     base_inst = _BaseInstance(
                         tag=tag,
                         slot=slot,
@@ -796,6 +953,8 @@ def _process_s2protocol_tracker_events(
                         is_macro_hatch=False,
                     )
                     out.bases[slot].append(base_inst)
+                elif sec <= 5 and unit_name in UNIT_SUPPLY_PROVIDED:
+                    supply_provided_active = UNIT_SUPPLY_PROVIDED[unit_name]
                 elif unit_name in WORKER_UNIT_NAMES:
                     if sec > 5:
                         out.worker_ts[slot].append(sec)
@@ -812,6 +971,17 @@ def _process_s2protocol_tracker_events(
                             y=raw_y,
                         )
                     )
+                if sec > 5 and not is_halluc:
+                    if unit_name in UNIT_SUPPLY_PROVIDED:
+                        prov = UNIT_SUPPLY_PROVIDED[unit_name]
+                        supply_provided_active = prov
+                        out.cap_deltas[slot][sec] += float(prov)
+                    unit_cost = UNIT_SUPPLY_COST.get(unit_name, 0.0)
+                    if unit_cost > 0:
+                        train_s = UNIT_TRAIN_TIME_SEC.get(unit_name, 18)
+                        q_sec = max(0, sec - train_s)
+                        out.used_deltas[slot][q_sec] += unit_cost
+                        supply_cost_counted = unit_cost
             else:
                 # SUnitInitEvent (structures and warp-ins starting construction)
                 if unit_name in INIT_TOWN_HALL_NAMES:
@@ -838,6 +1008,11 @@ def _process_s2protocol_tracker_events(
                             y=raw_y,
                         )
                     )
+                if sec > 5 and not is_halluc:
+                    unit_cost = UNIT_SUPPLY_COST.get(unit_name, 0.0)
+                    if unit_cost > 0:
+                        out.used_deltas[slot][sec] += unit_cost
+                        supply_cost_counted = unit_cost
 
             unit_registry[tag] = _TrackedEntity(
                 slot=slot,
@@ -847,6 +1022,8 @@ def _process_s2protocol_tracker_events(
                 is_hallucination=is_halluc,
                 build_event_idx=build_idx,
                 base_instance=base_inst,
+                supply_provided_active=supply_provided_active,
+                supply_cost_counted=supply_cost_counted,
             )
 
         elif ev_name == "NNet.Replay.Tracker.SUnitDoneEvent":
@@ -854,6 +1031,13 @@ def _process_s2protocol_tracker_events(
             entity = unit_registry.get(tag)
             if entity is None:
                 continue
+            if (
+                entity.supply_provided_active == 0
+                and entity.unit_name in STRUCTURE_SUPPLY_PROVIDED
+            ):
+                prov = STRUCTURE_SUPPLY_PROVIDED[entity.unit_name]
+                entity.supply_provided_active = prov
+                out.cap_deltas[entity.slot][sec] += float(prov)
             if entity.build_event_idx is not None and entity.build_event_idx < len(out.builds[entity.slot]):
                 prev_ev = out.builds[entity.slot][entity.build_event_idx]
                 out.builds[entity.slot][entity.build_event_idx] = prev_ev.model_copy(
@@ -904,6 +1088,15 @@ def _process_s2protocol_tracker_events(
             opp_slot: Literal[1, 2] = 2 if owner_slot == 1 else 1
             raw_killer = ev.get("m_killerPlayerId")
             killer_slot = resolved_map.get(int(raw_killer)) if raw_killer is not None else None
+
+            if entity.supply_provided_active > 0 and killer_slot is not None:
+                out.cap_deltas[owner_slot][sec] -= float(entity.supply_provided_active)
+                entity.supply_provided_active = 0
+            if not entity.is_hallucination:
+                freed = entity.supply_cost_counted or UNIT_SUPPLY_COST.get(entity.unit_name, 0.0)
+                if freed > 0 and (killer_slot is not None or entity.unit_name == "Drone"):
+                    out.used_deltas[owner_slot][sec] -= freed
+                    entity.supply_cost_counted = 0.0
 
             # SC2-M00: strictly accept only opponent-caused kills (excludes self-morphs & cancels)
             if killer_slot != opp_slot:
@@ -1073,7 +1266,7 @@ def _parse_with_zephyrus(file_path: Path, replay_hash: str) -> ParsedReplayData:
                 )
             )
 
-        supply_blocks: list[SupplyBlockInterval] = []
+        raw_blocks: list[SupplyBlockInterval] = []
         raw_sb = getattr(z_player, "supply_blocks", None)
         if isinstance(raw_sb, list):
             for sb in raw_sb:
@@ -1081,9 +1274,7 @@ def _parse_with_zephyrus(file_path: Path, replay_hash: str) -> ParsedReplayData:
                     start_s = loops_to_sec(int(sb["start"]))
                     end_s = loops_to_sec(int(sb["end"]))
                     if end_s > start_s:
-                        supply_blocks.append(SupplyBlockInterval(start_sec=start_s, end_sec=end_s))
-        if not supply_blocks:
-            supply_blocks = extract_supply_blocks_from_timeline(timeline)
+                        raw_blocks.append(SupplyBlockInterval(start_sec=start_s, end_sec=end_s))
 
         build_events: list[BuildEvent] = []
         worker_ts: list[int] = []
@@ -1161,6 +1352,20 @@ def _parse_with_zephyrus(file_path: Path, replay_hash: str) -> ParsedReplayData:
         build_events = fill_missing_build_supplies(build_events, timeline)
         worker_ts.sort()
 
+        if enrichment is not None and len(enrichment.stats_checkpoints[slot]) >= 4:
+            raw_blocks, supply_blocks, weighted_sb_sec = reconstruct_supply_blocks_1s(
+                enrichment.stats_checkpoints[slot],
+                enrichment.cap_deltas[slot],
+                enrichment.used_deltas[slot],
+                duration_sec=duration_sec,
+                build_order=build_events,
+            )
+        else:
+            if not raw_blocks:
+                raw_blocks = extract_supply_blocks_from_timeline(timeline)
+            supply_blocks = filter_penalized_supply_blocks(raw_blocks, timeline)
+            weighted_sb_sec = compute_phase_weighted_supply_block_sec(supply_blocks, build_events)
+
         sq = compute_player_spending_quotient(timeline)
         apm_val = (
             float(summary.get("apm", {}).get(pid, 0.0))
@@ -1208,6 +1413,10 @@ def _parse_with_zephyrus(file_path: Path, replay_hash: str) -> ParsedReplayData:
             expansion_timings=exp_timings,
             main_base_xy=main_xy,
             supply_blocks=supply_blocks,
+            raw_supply_blocks=raw_blocks,
+            raw_supply_block_sec=float(total_supply_block_sec(raw_blocks)),
+            penalized_supply_block_sec=float(total_supply_block_sec(supply_blocks)),
+            phase_weighted_supply_block_sec=weighted_sb_sec,
             worker_production_timestamps=worker_ts,
             workers_killed_by_opp_before_4m30=harass.workers_before_4m30,
             workers_killed_by_opp_before_5m=harass.workers_before_5m,
@@ -1304,6 +1513,15 @@ def _parse_with_sc2reader(file_path: Path, replay_hash: str) -> ParsedReplayData
     bases: dict[Literal[1, 2], list[_BaseInstance]] = {1: [], 2: []}
     main_base_xy: dict[Literal[1, 2], tuple[float, float] | None] = {1: None, 2: None}
     harass: dict[Literal[1, 2], _HarassCounters] = {1: _HarassCounters(), 2: _HarassCounters()}
+    stats_checkpoints: dict[Literal[1, 2], list[tuple[int, float, float]]] = {1: [], 2: []}
+    cap_deltas: dict[Literal[1, 2], dict[int, float]] = {
+        1: defaultdict(float),
+        2: defaultdict(float),
+    }
+    used_deltas: dict[Literal[1, 2], dict[int, float]] = {
+        1: defaultdict(float),
+        2: defaultdict(float),
+    }
     entity_registry: dict[Any, _TrackedEntity] = {}
     unit_deaths: list[UnitDeathRecord] = []
 
@@ -1327,6 +1545,9 @@ def _parse_with_sc2reader(file_path: Path, replay_hash: str) -> ParsedReplayData
                 )
                 window_sec = float((bucket_idx - start_b + 1) * 10)
                 inst_apm = round((window_acts / window_sec) * 60.0, 1)
+            food_used_f = float(getattr(event, "food_used", 0.0) or 0.0)
+            food_made_f = float(getattr(event, "food_made", 0.0) or 0.0)
+            stats_checkpoints[slot].append((sec, food_used_f, food_made_f))
             timelines[slot].append(
                 TelemetryPoint(
                     sec=sec,
@@ -1337,8 +1558,8 @@ def _parse_with_sc2reader(file_path: Path, replay_hash: str) -> ParsedReplayData
                     unspent_gas=int(getattr(event, "vespene_current", 0)),
                     collection_rate_minerals=float(getattr(event, "minerals_collection_rate", 0.0)),
                     collection_rate_gas=float(getattr(event, "vespene_collection_rate", 0.0)),
-                    supply_used=round(getattr(event, "food_used", 0)),
-                    supply_cap=round(getattr(event, "food_made", 0)),
+                    supply_used=round(food_used_f),
+                    supply_cap=round(food_made_f),
                     apm=inst_apm,
                     active_bases=_active_bases_at_sec(bases[slot], sec),
                 )
@@ -1363,11 +1584,14 @@ def _parse_with_sc2reader(file_path: Path, replay_hash: str) -> ParsedReplayData
             ent_key = _resolve_sc2reader_entity_key(event)
             build_idx: int | None = None
             base_inst: _BaseInstance | None = None
+            supply_provided_active = 0
+            supply_cost_counted = 0.0
 
             if etype == "UnitBornEvent":
                 if sec <= 5 and unit_name in INIT_TOWN_HALL_NAMES:
                     if main_base_xy[slot] is None and raw_x is not None and raw_y is not None:
                         main_base_xy[slot] = (raw_x, raw_y)
+                    supply_provided_active = STRUCTURE_SUPPLY_PROVIDED.get(unit_name, 0)
                     base_inst = _BaseInstance(
                         tag=ent_key,
                         slot=slot,
@@ -1378,6 +1602,8 @@ def _parse_with_sc2reader(file_path: Path, replay_hash: str) -> ParsedReplayData
                         y=raw_y,
                     )
                     bases[slot].append(base_inst)
+                elif sec <= 5 and unit_name in UNIT_SUPPLY_PROVIDED:
+                    supply_provided_active = UNIT_SUPPLY_PROVIDED[unit_name]
                 elif unit_name in WORKER_UNIT_NAMES:
                     if sec > 5:
                         worker_ts[slot].append(sec)
@@ -1394,6 +1620,17 @@ def _parse_with_sc2reader(file_path: Path, replay_hash: str) -> ParsedReplayData
                             y=raw_y,
                         )
                     )
+                if sec > 5 and not is_halluc:
+                    if unit_name in UNIT_SUPPLY_PROVIDED:
+                        prov = UNIT_SUPPLY_PROVIDED[unit_name]
+                        supply_provided_active = prov
+                        cap_deltas[slot][sec] += float(prov)
+                    unit_cost = UNIT_SUPPLY_COST.get(unit_name, 0.0)
+                    if unit_cost > 0:
+                        train_s = UNIT_TRAIN_TIME_SEC.get(unit_name, 18)
+                        q_sec = max(0, sec - train_s)
+                        used_deltas[slot][q_sec] += unit_cost
+                        supply_cost_counted = unit_cost
             else:
                 if unit_name in INIT_TOWN_HALL_NAMES:
                     base_inst = _BaseInstance(
@@ -1419,6 +1656,11 @@ def _parse_with_sc2reader(file_path: Path, replay_hash: str) -> ParsedReplayData
                             y=raw_y,
                         )
                     )
+                if sec > 5 and not is_halluc:
+                    unit_cost = UNIT_SUPPLY_COST.get(unit_name, 0.0)
+                    if unit_cost > 0:
+                        used_deltas[slot][sec] += unit_cost
+                        supply_cost_counted = unit_cost
 
             if ent_key is not None:
                 entity_registry[ent_key] = _TrackedEntity(
@@ -1429,6 +1671,8 @@ def _parse_with_sc2reader(file_path: Path, replay_hash: str) -> ParsedReplayData
                     is_hallucination=is_halluc,
                     build_event_idx=build_idx,
                     base_instance=base_inst,
+                    supply_provided_active=supply_provided_active,
+                    supply_cost_counted=supply_cost_counted,
                 )
 
         elif etype == "UnitDoneEvent":
@@ -1436,6 +1680,13 @@ def _parse_with_sc2reader(file_path: Path, replay_hash: str) -> ParsedReplayData
             entity = entity_registry.get(ent_key) if ent_key is not None else None
             if entity is None:
                 continue
+            if (
+                entity.supply_provided_active == 0
+                and entity.unit_name in STRUCTURE_SUPPLY_PROVIDED
+            ):
+                prov = STRUCTURE_SUPPLY_PROVIDED[entity.unit_name]
+                entity.supply_provided_active = prov
+                cap_deltas[entity.slot][sec] += float(prov)
             if entity.build_event_idx is not None and entity.build_event_idx < len(builds[entity.slot]):
                 prev_ev = builds[entity.slot][entity.build_event_idx]
                 builds[entity.slot][entity.build_event_idx] = prev_ev.model_copy(
@@ -1501,6 +1752,20 @@ def _parse_with_sc2reader(file_path: Path, replay_hash: str) -> ParsedReplayData
             opp_slot: Literal[1, 2] = 2 if owner_slot == 1 else 1
             killer_pid = _resolve_sc2reader_killer_pid(event)
             killer_slot = pid_to_slot.get(killer_pid) if killer_pid is not None else None
+
+            if entity is not None and entity.supply_provided_active > 0 and killer_slot is not None:
+                cap_deltas[owner_slot][sec] -= float(entity.supply_provided_active)
+                entity.supply_provided_active = 0
+            if not is_halluc:
+                freed = (
+                    entity.supply_cost_counted
+                    if entity is not None and entity.supply_cost_counted > 0
+                    else UNIT_SUPPLY_COST.get(unit_name, 0.0)
+                )
+                if freed > 0 and (killer_slot is not None or unit_name == "Drone"):
+                    used_deltas[owner_slot][sec] -= freed
+                    if entity is not None:
+                        entity.supply_cost_counted = 0.0
             if killer_slot != opp_slot:
                 continue
             if is_non_combat_or_free_summon(unit_name, is_halluc):
@@ -1535,6 +1800,18 @@ def _parse_with_sc2reader(file_path: Path, replay_hash: str) -> ParsedReplayData
             else round(plugin_apm * (22.4 / 16.0), 1)
         )
         sorted_builds = fill_missing_build_supplies(sorted(builds[slot], key=lambda e: e.sec), tl)
+        if len(stats_checkpoints[slot]) >= 2:
+            raw_blocks, pen_blocks, weighted_sb_sec = reconstruct_supply_blocks_1s(
+                stats_checkpoints[slot],
+                cap_deltas[slot],
+                used_deltas[slot],
+                duration_sec=duration_sec,
+                build_order=sorted_builds,
+            )
+        else:
+            raw_blocks = extract_supply_blocks_from_timeline(tl)
+            pen_blocks = filter_penalized_supply_blocks(raw_blocks, tl)
+            weighted_sb_sec = compute_phase_weighted_supply_block_sec(pen_blocks, sorted_builds)
         h_stats = harass[slot]
         players_out[slot] = PlayerTelemetry(
             slot_id=slot,
@@ -1549,7 +1826,11 @@ def _parse_with_sc2reader(file_path: Path, replay_hash: str) -> ParsedReplayData
             upgrades=sorted(upgrades[slot], key=lambda u: u.sec),
             expansion_timings=_compute_expansion_timings(bases[slot]),
             main_base_xy=main_base_xy[slot],
-            supply_blocks=extract_supply_blocks_from_timeline(tl),
+            supply_blocks=pen_blocks,
+            raw_supply_blocks=raw_blocks,
+            raw_supply_block_sec=float(total_supply_block_sec(raw_blocks)),
+            penalized_supply_block_sec=float(total_supply_block_sec(pen_blocks)),
+            phase_weighted_supply_block_sec=weighted_sb_sec,
             worker_production_timestamps=sorted(worker_ts[slot]),
             workers_killed_by_opp_before_4m30=h_stats.workers_before_4m30,
             workers_killed_by_opp_before_5m=h_stats.workers_before_5m,
@@ -1626,6 +1907,18 @@ def _parse_with_s2protocol(file_path: Path, replay_hash: str) -> ParsedReplayDat
             sorted(enrichment.builds[slot], key=lambda e: e.sec),
             tl,
         )
+        if len(enrichment.stats_checkpoints[slot]) >= 2:
+            raw_blocks, pen_blocks, weighted_sb_sec = reconstruct_supply_blocks_1s(
+                enrichment.stats_checkpoints[slot],
+                enrichment.cap_deltas[slot],
+                enrichment.used_deltas[slot],
+                duration_sec=duration_sec,
+                build_order=sorted_builds,
+            )
+        else:
+            raw_blocks = extract_supply_blocks_from_timeline(tl)
+            pen_blocks = filter_penalized_supply_blocks(raw_blocks, tl)
+            weighted_sb_sec = compute_phase_weighted_supply_block_sec(pen_blocks, sorted_builds)
         h_stats = enrichment.harass[slot]
         players_out[slot] = PlayerTelemetry(
             slot_id=slot,
@@ -1638,7 +1931,11 @@ def _parse_with_s2protocol(file_path: Path, replay_hash: str) -> ParsedReplayDat
             upgrades=enrichment.upgrades[slot],
             expansion_timings=enrichment.expansion_timings[slot],
             main_base_xy=enrichment.main_base_xy[slot],
-            supply_blocks=extract_supply_blocks_from_timeline(tl),
+            supply_blocks=pen_blocks,
+            raw_supply_blocks=raw_blocks,
+            raw_supply_block_sec=float(total_supply_block_sec(raw_blocks)),
+            penalized_supply_block_sec=float(total_supply_block_sec(pen_blocks)),
+            phase_weighted_supply_block_sec=weighted_sb_sec,
             worker_production_timestamps=sorted(enrichment.worker_ts[slot]),
             workers_killed_by_opp_before_4m30=h_stats.workers_before_4m30,
             workers_killed_by_opp_before_5m=h_stats.workers_before_5m,

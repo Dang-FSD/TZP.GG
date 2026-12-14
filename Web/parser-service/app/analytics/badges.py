@@ -11,7 +11,12 @@ from __future__ import annotations
 from typing import Any
 
 from app.analytics.benchmark_loader import evaluate_benchmarks, get_worker_5m_target
-from app.core.extractor import get_workers_at_sec, safe_trade_ratio, total_supply_block_sec
+from app.core.extractor import (
+    filter_penalized_supply_blocks,
+    get_workers_at_sec,
+    safe_trade_ratio,
+    total_supply_block_sec,
+)
 from app.schemas.summary import (
     ArchetypeCategory,
     BenchmarkComparison,
@@ -114,9 +119,10 @@ def extract_match_badges(
     opponent_afk = _is_opponent_afk(player, opponent, perf_rank)
     macro_discipline_eligible = duration_sec >= 300 and not opponent_afk
 
-    # CLEAN_SUPPLY: no supply block before 06:00 and total block < 2% of game.
-    sb_before_6m = total_supply_block_sec(player.supply_blocks, before_sec=360)
-    sb_total = total_supply_block_sec(player.supply_blocks)
+    # CLEAN_SUPPLY: no penalized supply block before 06:00 and total block < 2% of game.
+    penalized_blocks = filter_penalized_supply_blocks(player.supply_blocks, player.timeline)
+    sb_before_6m = total_supply_block_sec(penalized_blocks, before_sec=360)
+    sb_total = total_supply_block_sec(penalized_blocks)
     sb_total_pct = round((sb_total / max(60.0, float(duration_sec))) * 100.0, 2) if duration_sec else (
         0.0 if sb_total == 0 else 100.0
     )

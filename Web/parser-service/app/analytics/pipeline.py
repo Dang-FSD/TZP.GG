@@ -323,8 +323,7 @@ def build_deterministic_summary(
         target_workers_5m=target_w5,
     )
 
-    # `timing_attack` in estimate_performance_rank uses the exact 0.78x 5m worker multiplier
-    rank_arch_cat = "timing_attack" if is_reactive_def else layer1.archetype_category
+    rank_arch_cat = "reactive_defense" if is_reactive_def else layer1.archetype_category
     perf_rank = estimate_performance_rank(
         player=player,
         duration_sec=parsed.duration_sec,
@@ -332,6 +331,10 @@ def build_deterministic_summary(
         engagements=layer3.major_engagements,
         locale=locale,
         opponent=opponent,
+        matchup=parsed.matchup,
+        unit_deaths=parsed.unit_deaths,
+        qualified_engagements_count=layer3.qualified_engagements_count,
+        total_army_value_traded=layer3.total_army_value_traded,
     )
     positives = extract_positive_highlights(
         player=player,

@@ -15,7 +15,12 @@ from typing import Literal
 
 from app.core.extractor import get_workers_at_sec
 from app.core.parser_adapter import INIT_TOWN_HALL_NAMES, WORKER_UNIT_NAMES
-from app.schemas.summary import ArchetypeCategory, ArchetypeDetectionResult, BuildOrderItem
+from app.schemas.summary import (
+    ArchetypeCategory,
+    ArchetypeDetectionResult,
+    BuildOrderItem,
+    MacroArchetype,
+)
 from app.schemas.telemetry import BuildEvent, PlayerTelemetry, UnitDeathRecord
 
 EARLY_WINDOW_SEC = 270  # 04:30 real-time
@@ -728,3 +733,108 @@ def detect_match_archetype(
         detection_reasons=p_reasons,
         early_build_order=early_items,
     )
+
+
+def detect_macro_archetype(
+    player: PlayerTelemetry,
+    duration_sec: int,
+    archetype_category: ArchetypeCategory = "macro",
+) -> MacroArchetype:
+    """Classify economic game plan into `1_base_allin`, `2_base_timing`, or `standard_macro`.
+
+    Separates intentional 2-base timing pushes (disciplined spending `SQ >= 88`, low
+    unspent float, 2 active bases through ~06:55, controlled worker plateau) from
+    sloppy macro where the player simply forgot worker production while floating resources.
+    """
+    self_xy = _resolve_main_xy(player)
+    non_proxy_expansions = sorted(
+        (
+            e
+            for e in player.build_order
+            if e.name in INIT_TOWN_HALL_NAMES
+            and e.sec > 15
+            and not (
+                self_xy is not None
+                and e.x is not None
+                and e.y is not None
+                and math.hypot(e.x - self_xy[0], e.y - self_xy[1]) > 75.0
+            )
+        ),
+        key=lambda e: e.sec,
+    )
+
+    nat_done = player.expansion_timings.get("natural")
+    nat_started_by_4m30 = (
+        (nat_done is not None and nat_done <= 340)
+        or any(e.sec <= 270 for e in non_proxy_expansions)
+        or any(pt.active_bases >= 2 for pt in player.timeline if pt.sec <= 310)
+    )
+    max_bases_by_6m30 = max(
+        (pt.active_bases for pt in player.timeline if pt.sec <= 390),
+        default=2 if nat_started_by_4m30 else 1,
+    )
+
+    if not nat_started_by_4m30 and (
+        duration_sec < 420 or archetype_category in ("all_in", "cheese")
+    ):
+        return "1_base_allin"
+    if archetype_category in ("all_in", "cheese") and (
+        duration_sec < 390 or max_bases_by_6m30 <= 1
+    ):
+        return "1_base_allin"
+
+    # Determine whether a 3rd base was already online before the 07:00 macrotransition benchmark
+    third_done = player.expansion_timings.get("third")
+    if third_done is None and len(non_proxy_expansions) >= 2:
+        second_exp = non_proxy_expansions[1]
+        third_done = (
+            second_exp.completed_sec
+            if second_exp.completed_sec is not None
+            else second_exp.sec + 71
+        )
+    third_online_before_7m = (third_done is not None and third_done <= 415) or any(
+        pt.active_bases >= 3 for pt in player.timeline if 180 <= pt.sec <= 395
+    )
+
+    early_pts = [
+        pt
+        for pt in player.timeline
+        if 60 <= pt.sec <= min(420, max(60, duration_sec)) and pt.supply_used < 190
+    ]
+    avg_early_float = (
+        sum(pt.unspent_minerals for pt in early_pts) / len(early_pts) if early_pts else 0.0
+    )
+
+    w7_cap = 54 if player.race == "Zerg" else 49
+    if duration_sec >= 420 and player.timeline:
+        w_ref = get_workers_at_sec(player.timeline, 420)
+        in_2base_worker_band = 26 <= w_ref <= w7_cap
+    elif duration_sec >= 300 and player.timeline:
+        w_ref = player.timeline[-1].workers
+        in_2base_worker_band = 24 <= w_ref <= w7_cap
+    else:
+        in_2base_worker_band = False
+
+    peak_army_7m30 = max(
+        (pt.army_value_total for pt in player.timeline if pt.sec <= 450),
+        default=0,
+    )
+    has_recorded_army = any(pt.army_value_total > 0 for pt in player.timeline)
+    army_push_ok = (peak_army_7m30 >= 1150) if has_recorded_army else True
+
+    in_timing_duration = duration_sec <= 690 or (
+        archetype_category in ("timing_attack", "all_in") and duration_sec <= 750
+    )
+    crisp_spending = player.spending_quotient >= 88 and avg_early_float <= 380.0
+
+    if (
+        nat_started_by_4m30
+        and not third_online_before_7m
+        and in_2base_worker_band
+        and crisp_spending
+        and army_push_ok
+        and in_timing_duration
+    ):
+        return "2_base_timing"
+
+    return "standard_macro"

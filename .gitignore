@@ -25,6 +25,7 @@ App/agent/bin/
 
 # Local scratch & large user replays (keep small test fixtures explicitly)
 Web/server/uploads/
+Web/parser-service/calibration_data/
 *.SC2Replay
 !Web/parser-service/tests/fixtures/*.SC2Replay
 

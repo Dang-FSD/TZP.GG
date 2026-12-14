@@ -25,6 +25,7 @@ from itertools import pairwise
 from typing import Literal
 
 from app.core.extractor import (
+    filter_penalized_supply_blocks,
     get_workers_at_sec,
     infer_location_hint,
     location_hint_label,
@@ -86,9 +87,10 @@ def _detect_early_supply_block(
     locale: Literal["vi", "en"] = "vi",
 ) -> RootFault | None:
     """Find the longest genuine supply block occurring before 06:00 (360s)."""
+    penalized = filter_penalized_supply_blocks(player.supply_blocks, player.timeline)
     early_blocks = [
         sb
-        for sb in player.supply_blocks
+        for sb in penalized
         if sb.start_sec < 360
         and sb.duration_sec >= 8
         and not _is_covered_by_in_progress_supply(sb, player)
@@ -566,8 +568,8 @@ def _detect_major_engagements(
     opponent: PlayerTelemetry,
     unit_deaths: list[UnitDeathRecord],
     locale: Literal["vi", "en"] = "vi",
-) -> list[MajorEngagement]:
-    """Identify up to 2 largest army-value engagements, labeled E1..E2 in chronological order."""
+) -> tuple[list[MajorEngagement], list[MajorEngagement]]:
+    """Identify all qualified engagements plus top 2 largest (`E1..E2` in chronological order)."""
     if unit_deaths:
         clusters = _cluster_unit_deaths_spatiotemporal(unit_deaths)
         ranked_clusters: list[tuple[int, MajorEngagement]] = []
@@ -624,7 +626,9 @@ def _detect_major_engagements(
                     eng_a.is_multi_prong = True
                     break
 
-        return _finalize_chronological_engagements(ranked_clusters, limit=2)
+        all_chrono = sorted(all_qualified, key=lambda e: e.start_sec)
+        top_two = _finalize_chronological_engagements(ranked_clusters, limit=2)
+        return top_two, all_chrono
 
     tl = player.timeline
     drops: list[tuple[int, MajorEngagement]] = []
@@ -662,7 +666,9 @@ def _detect_major_engagements(
         else:
             i += 1
 
-    return _finalize_chronological_engagements(drops, limit=2)
+    all_chrono = sorted((eng for _, eng in drops), key=lambda e: e.start_sec)
+    top_two = _finalize_chronological_engagements(drops, limit=2)
+    return top_two, all_chrono
 
 
 def _static_defense_tip(race: str, is_vi: bool) -> str:
@@ -789,10 +795,15 @@ def trace_snowball_causes(
     for idx, fault in enumerate(earliest_faults, start=1):
         fault.fault_id = f"F{idx}"
 
-    engagements = _detect_major_engagements(player, opponent, unit_deaths, locale=locale)
+    engagements, all_qualified = _detect_major_engagements(
+        player, opponent, unit_deaths, locale=locale
+    )
+    total_traded = sum(e.player_lost_value + e.opponent_lost_value for e in all_qualified)
     return SnowballAnalysis(
         earliest_root_faults=earliest_faults,
         major_engagements=engagements,
+        qualified_engagements_count=len(all_qualified),
+        total_army_value_traded=total_traded,
         harass_defense_breach=is_breach,
         diagnostic_flags=["HARASS_DEFENSE_BREACH"] if is_breach else [],
         coaching_directive=breach_directive,

@@ -108,6 +108,10 @@ class PlayerTelemetry(BaseModel):
     expansion_timings: dict[str, int] = Field(default_factory=dict)
     main_base_xy: tuple[float, float] | None = None
     supply_blocks: list[SupplyBlockInterval] = Field(default_factory=list)
+    raw_supply_blocks: list[SupplyBlockInterval] = Field(default_factory=list)
+    raw_supply_block_sec: float | None = None
+    penalized_supply_block_sec: float | None = None
+    phase_weighted_supply_block_sec: float | None = None
     worker_production_timestamps: list[int] = Field(default_factory=list)
     workers_killed_by_opp_before_4m30: int = 0
     workers_killed_by_opp_before_5m: int = 0
