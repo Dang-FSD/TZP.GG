@@ -10,7 +10,7 @@
     "start": "npm run build && electron .",
     "dev": "npm run build && electron .",
     "typecheck": "tsc --noEmit -p tsconfig.json",
-    "test": "tsc -p tsconfig.test.json && node --test dist-test/tests/sc2Poller.test.js dist-test/tests/replayWatcher.test.js dist-test/tests/sc2Launcher.test.js"
+    "test": "tsc -p tsconfig.test.json && node --test dist-test/tests/config.test.js dist-test/tests/sc2Poller.test.js dist-test/tests/replayWatcher.test.js dist-test/tests/sc2Launcher.test.js"
   },
   "build": {
     "appId": "gg.tzp.desktop",

@@ -122,6 +122,92 @@ export function sanitizeConfiguredApiUrl(params: {
   return normalizeLocalLoopback(raw);
 }
 
+function collectOriginsWithLoopbackAlias(rawUrl: string | undefined | null): Set<string> {
+  const origins = new Set<string>();
+  if (!rawUrl) return origins;
+  try {
+    const parsed = new URL(rawUrl);
+    if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return origins;
+    origins.add(parsed.origin.toLowerCase());
+    const host = parsed.hostname.toLowerCase();
+    if (host === "localhost") {
+      const alt = new URL(parsed.origin);
+      alt.hostname = "127.0.0.1";
+      origins.add(alt.origin.toLowerCase());
+    } else if (host === "127.0.0.1") {
+      const alt = new URL(parsed.origin);
+      alt.hostname = "localhost";
+      origins.add(alt.origin.toLowerCase());
+    }
+  } catch {
+    // Ignore unparseable URLs
+  }
+  return origins;
+}
+
+function isBlizzardAuthHostname(hostname: string): boolean {
+  const host = hostname.toLowerCase();
+  return (
+    host === "battle.net" ||
+    host.endsWith(".battle.net") ||
+    host === "blizzard.com" ||
+    host.endsWith(".blizzard.com") ||
+    host === "battlenet.com.cn" ||
+    host.endsWith(".battlenet.com.cn")
+  );
+}
+
+export interface InAppAuthUrlOptions {
+  webUrl: string;
+  apiUrls: string[];
+  allowFileProtocol?: boolean;
+}
+
+/**
+ * Decide whether `mainWindow` may navigate to `rawUrl` in-app (keeping the full
+ * Battle.net OAuth2 round-trip inside Electron instead of bouncing out via `shell.openExternal`).
+ */
+export function isAllowedInAppAuthUrl(
+  rawUrl: string,
+  options: InAppAuthUrlOptions = {
+    webUrl: TZP_PROD_WEB_URL,
+    apiUrls: [TZP_PROD_API_URL],
+    allowFileProtocol: false,
+  },
+): boolean {
+  try {
+    const url = new URL(rawUrl);
+    if (url.protocol === "file:") {
+      return Boolean(options.allowFileProtocol);
+    }
+    if (url.protocol !== "http:" && url.protocol !== "https:") {
+      return false;
+    }
+
+    const origin = url.origin.toLowerCase();
+    const webOrigins = collectOriginsWithLoopbackAlias(options.webUrl);
+    if (webOrigins.has(origin)) {
+      return true;
+    }
+
+    if (url.pathname.startsWith("/api/v1/auth/")) {
+      for (const apiUrl of options.apiUrls) {
+        if (collectOriginsWithLoopbackAlias(apiUrl).has(origin)) {
+          return true;
+        }
+      }
+    }
+
+    if (url.protocol === "https:" && isBlizzardAuthHostname(url.hostname)) {
+      return true;
+    }
+
+    return false;
+  } catch {
+    return false;
+  }
+}
+
 interface ParsedSemver {
   major: number;
   minor: number;
