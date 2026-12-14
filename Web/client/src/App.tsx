@@ -7,6 +7,8 @@ import type {
   Locale,
 } from "@tzp/shared-types";
 import { AuthProvider, useAuth } from "./app/AuthContext";
+import { BetaFeedbackFab } from "./components/BetaFeedbackFab";
+import { ColdStartBanner } from "./components/ColdStartBanner";
 import { DesktopStatusBar } from "./components/DesktopStatusBar";
 import { Footer } from "./components/Footer";
 import { Navbar } from "./components/Navbar";
@@ -19,6 +21,9 @@ import { getSocket } from "./lib/socket";
 // Code-split heavy / secondary routes & Apache ECharts bundles for fast cold startup
 const ProfilePage = lazy(() => import("./pages/ProfilePage").then((m) => ({ default: m.ProfilePage })));
 const HomePage = lazy(() => import("./pages/HomePage").then((m) => ({ default: m.HomePage })));
+const DownloadPage = lazy(() =>
+  import("./pages/DownloadPage").then((m) => ({ default: m.DownloadPage })),
+);
 const MatchDetailPage = lazy(() =>
   import("./pages/MatchDetailPage").then((m) => ({ default: m.MatchDetailPage })),
 );
@@ -212,6 +217,7 @@ function AppShell() {
     <div className="flex min-h-screen flex-col bg-[#090d16] text-slate-100">
       <DesktopPostGameBridge />
       <Navbar />
+      <ColdStartBanner />
       <DesktopStatusBar />
       <main className="mx-auto w-full max-w-7xl flex-1 px-4 py-6 sm:px-6 sm:py-8">
         <Suspense fallback={<RouteFallback />}>
@@ -219,6 +225,7 @@ function AppShell() {
             <Route path="/" element={<LandingPage />} />
             <Route path="/upload" element={<HomePage />} />
             <Route path="/academy" element={<AcademyPage />} />
+            <Route path="/download" element={<DownloadPage />} />
             <Route path="/about" element={<AboutPage />} />
             <Route path="/profile" element={<ProfilePage />} />
             <Route path="/coaching" element={<CoachingPage />} />
@@ -233,6 +240,7 @@ function AppShell() {
         </Suspense>
       </main>
       <Footer />
+      <BetaFeedbackFab />
     </div>
   );
 }

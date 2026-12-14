@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { Link } from "react-router-dom";
 import {
   AlertTriangle,
+  Download,
   FolderOpen,
   Monitor,
   PauseCircle,
@@ -11,6 +12,17 @@ import {
 } from "lucide-react";
 import { useI18n, type I18nKey } from "../i18n";
 import { getDesktopBridge, type DesktopStatusInfo } from "../lib/desktopBridge";
+
+interface DesktopUpdateAvailable {
+  version: string;
+  tagName?: string;
+  htmlUrl: string;
+  downloadUrl: string;
+}
+
+type DesktopStatusWithUpdate = DesktopStatusInfo & {
+  updateAvailable?: DesktopUpdateAvailable | null;
+};
 
 type Sc2Phase = DesktopStatusInfo["sc2State"];
 
@@ -29,7 +41,7 @@ export function DesktopStatusBar() {
   const bridge = getDesktopBridge();
   const { t } = useI18n();
 
-  const [status, setStatus] = useState<DesktopStatusInfo | null>(null);
+  const [status, setStatus] = useState<DesktopStatusWithUpdate | null>(null);
 
   useEffect(() => {
     if (!bridge) return;
@@ -38,12 +50,12 @@ export function DesktopStatusBar() {
     bridge
       .getStatus()
       .then((s) => {
-        if (active) setStatus(s);
+        if (active) setStatus(s as DesktopStatusWithUpdate);
       })
       .catch(() => {});
 
     const unsub = bridge.onStatusChanged?.((next) => {
-      if (active) setStatus(next);
+      if (active) setStatus(next as DesktopStatusWithUpdate);
     });
 
     return () => {
@@ -56,6 +68,9 @@ export function DesktopStatusBar() {
 
   const activePhase = PHASES.find((p) => p.key === status.sc2State) ?? PHASES[0];
   const totalReplays = (status.folderStats ?? []).reduce((sum, f) => sum + f.replayCount, 0);
+  const updateInfo = status.updateAvailable ?? null;
+  const rawUpdateUrl = updateInfo?.downloadUrl || updateInfo?.htmlUrl || "";
+  const safeUpdateHref = /^https:\/\/github\.com\//i.test(rawUpdateUrl) ? rawUpdateUrl : null;
 
   return (
     <div className="border-b border-slate-800/90 bg-[#070b14]/95">
@@ -108,6 +123,18 @@ export function DesktopStatusBar() {
 
         {/* Right: Watched Replay Folder & Auto-Upload Quick Indicator */}
         <div className="flex items-center gap-3">
+          {updateInfo && safeUpdateHref && (
+            <a
+              href={safeUpdateHref}
+              target="_blank"
+              rel="noopener noreferrer"
+              title={t("desktop.updateChipTitle", { version: updateInfo.version })}
+              className="inline-flex items-center gap-1 rounded-md border border-amber-500/60 bg-amber-500/15 px-2 py-0.5 font-bold text-amber-200 transition hover:bg-amber-500/25 hover:text-white"
+            >
+              <Download className="h-3 w-3 text-amber-300" />
+              <span>{t("desktop.updateChip", { version: updateInfo.version })}</span>
+            </a>
+          )}
           {status.lastUploadError?.authError && (
             <Link
               to="/devices"

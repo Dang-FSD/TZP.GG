@@ -10,6 +10,7 @@ import {
   Crosshair,
   HelpCircle,
   MessageSquareHeart,
+  MonitorDown,
   Radio,
   RefreshCcw,
   Scale,
@@ -21,6 +22,8 @@ import {
 } from "lucide-react";
 import { useAuth } from "../app/AuthContext";
 import { Sc2RankBadge } from "../components/rank/Sc2RankBadge";
+import { translate } from "../i18n";
+import { getBnetLoginUrl } from "../lib/api";
 
 export function LandingPage() {
   const { user, locale, bnetOAuthEnabled } = useAuth();
@@ -111,7 +114,7 @@ export function LandingPage() {
                 </Link>
               ) : (
                 <a
-                  href={bnetOAuthEnabled ? "/api/v1/auth/bnet" : "/upload"}
+                  href={bnetOAuthEnabled ? getBnetLoginUrl() : "/upload"}
                   className="inline-flex items-center gap-2 rounded-xl bg-[#0074E0] px-5 py-3 text-sm font-bold text-white shadow-lg shadow-blue-600/25 transition hover:bg-[#0086FF]"
                 >
                   <Shield className="h-4 w-4" />
@@ -125,6 +128,14 @@ export function LandingPage() {
               >
                 <UploadCloud className="h-4 w-4 text-sky-400" />
                 {isVi ? "Upload Replay ngay" : "Upload a Replay"}
+              </Link>
+
+              <Link
+                to="/download"
+                className="inline-flex items-center gap-1.5 rounded-xl border border-amber-500/35 bg-amber-500/10 px-4 py-3 text-xs font-bold text-amber-200 transition hover:border-amber-400/60 hover:bg-amber-500/20 hover:text-white"
+              >
+                <MonitorDown className="h-4 w-4 text-amber-300" />
+                {translate(locale, "download.ctaSecondary")}
               </Link>
             </div>
 
@@ -674,7 +685,7 @@ export function LandingPage() {
               </Link>
             ) : (
               <a
-                href={bnetOAuthEnabled ? "/api/v1/auth/bnet" : "/upload"}
+                href={bnetOAuthEnabled ? getBnetLoginUrl() : "/upload"}
                 className="inline-flex items-center gap-2 rounded-xl bg-[#0074E0] px-5 py-3 text-sm font-bold text-white shadow-lg shadow-blue-600/25 transition hover:bg-[#0086FF]"
               >
                 <Shield className="h-4 w-4" />

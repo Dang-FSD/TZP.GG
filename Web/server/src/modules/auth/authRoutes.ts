@@ -3,9 +3,26 @@ import { Router } from "express";
 import mongoose from "mongoose";
 import { nanoid } from "nanoid";
 import { z } from "zod";
-import type { AgentDeviceDTO, AgentDeviceState, Race } from "@tzp/shared-types";
+import {
+  RedeemInviteInputSchema,
+  type AgentDeviceDTO,
+  type AgentDeviceState,
+  type Race,
+} from "@tzp/shared-types";
 import { isDbConnected } from "../../config/db.js";
-import { bnetRedirectUri, env, hasBnetOAuthConfig } from "../../config/env.js";
+import {
+  bnetRedirectUri,
+  env,
+  hasBnetOAuthConfig,
+  primaryClientOrigin,
+} from "../../config/env.js";
+import {
+  canAccessBetaFeature,
+  redeemInviteCodeForUser,
+  requireBetaAccess,
+  validateInviteCode,
+} from "../../middleware/betaGuard.js";
+import { authRateLimiter } from "../../middleware/rateLimit.js";
 import { AgentPairingModel } from "../../models/AgentPairing.js";
 import { UserModel, type IAgentToken, type ISc2Profile } from "../../models/User.js";
 import { emitAgentConnectionChanged } from "../../realtime/socket.js";
@@ -22,24 +39,105 @@ import {
 } from "./authMiddleware.js";
 
 export const authRouter = Router();
+authRouter.use(authRateLimiter);
 
 const PAIRING_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"; // No 0/O/1/I ambiguity
 const PAIRING_TTL_MS = 5 * 60 * 1000;
 const AGENT_OFFLINE_THRESHOLD_MS = 90 * 1000;
 
-/** In-memory OAuth CSRF state tokens (5 min TTL) */
-const oauthStates = new Map<string, number>();
+const OAUTH_STATE_TTL_MS = 5 * 60 * 1000;
 
-/** Whether an OAuth `state` is pending and unexpired (used by the callback for the CSRF check). */
+/** In-memory OAuth CSRF state tokens (5 min TTL) + consumed replay guard */
+const oauthStates = new Map<string, number>();
+const consumedOAuthStates = new Map<string, number>();
+
+function signOAuthStatePayload(payload: string): string {
+  return crypto
+    .createHmac("sha256", `${env.JWT_SECRET}:oauth_state`)
+    .update(payload)
+    .digest("base64url");
+}
+
+function pruneBoundedMap(store: Map<string, number>, nowMs: number, maxSize = 500): void {
+  for (const [k, exp] of store.entries()) {
+    if (exp <= nowMs) store.delete(k);
+  }
+  while (store.size > maxSize) {
+    const oldest = store.keys().next().value;
+    if (oldest === undefined) break;
+    store.delete(oldest);
+  }
+}
+
+/**
+ * Generate a stateless HMAC-signed OAuth `state` (`<expMs>.<nonce>.<sig>` or
+ * `<expMs>.<nonce>.<b64urlInvite>.<sig>`) and mirror it in `oauthStates`.
+ * Survives Render Free container restarts mid-OAuth while retaining single-use
+ * replay protection in RAM and carrying an optional beta invite code.
+ */
+export function createOAuthState(nowMs = Date.now(), inviteCode?: string | null): string {
+  const expMs = nowMs + OAUTH_STATE_TTL_MS;
+  const nonce = nanoid(16);
+  const cleanInvite = String(inviteCode || "").trim().toUpperCase();
+  const payload = cleanInvite
+    ? `${expMs}.${nonce}.${Buffer.from(cleanInvite, "utf-8").toString("base64url")}`
+    : `${expMs}.${nonce}`;
+  const sig = signOAuthStatePayload(payload);
+  const state = `${payload}.${sig}`;
+  oauthStates.set(state, expMs);
+  pruneBoundedMap(oauthStates, nowMs);
+  return state;
+}
+
+function verifyStatelessOAuthState(state: string, nowMs = Date.now()): boolean {
+  const parts = state.split(".");
+  if (parts.length !== 3 && parts.length !== 4) return false;
+  const expRaw = parts[0];
+  const nonce = parts[1];
+  const sig = parts[parts.length - 1];
+  const payload = parts.slice(0, -1).join(".");
+  if (!expRaw || !nonce || !sig || !/^\d+$/.test(expRaw)) return false;
+  const expMs = Number(expRaw);
+  if (!Number.isFinite(expMs) || expMs <= nowMs) return false;
+  if (expMs > nowMs + OAUTH_STATE_TTL_MS + 60_000) return false;
+  const expectedSig = signOAuthStatePayload(payload);
+  const sigBuf = Buffer.from(sig, "utf-8");
+  const expectedBuf = Buffer.from(expectedSig, "utf-8");
+  if (sigBuf.length !== expectedBuf.length) return false;
+  return crypto.timingSafeEqual(sigBuf, expectedBuf);
+}
+
+/** Extract the verified invite code embedded in a 4-part stateless OAuth `state`, if any. */
+export function extractOAuthStateInvite(state: string, nowMs = Date.now()): string | null {
+  if (!state || !verifyStatelessOAuthState(state, nowMs)) return null;
+  const parts = state.split(".");
+  if (parts.length !== 4 || !parts[2]) return null;
+  try {
+    const decoded = Buffer.from(parts[2], "base64url").toString("utf-8").trim().toUpperCase();
+    return decoded || null;
+  } catch {
+    return null;
+  }
+}
+
+/** Whether an OAuth `state` is valid & unexpired (checks Map + stateless HMAC fallback). */
 export function isValidOAuthState(state: string): boolean {
   if (!state) return false;
-  const exp = oauthStates.get(state);
-  if (exp === undefined) return false;
-  if (exp <= Date.now()) {
-    oauthStates.delete(state);
-    return false;
+  const now = Date.now();
+  const consumedExp = consumedOAuthStates.get(state);
+  if (consumedExp !== undefined) {
+    if (consumedExp > now) return false;
+    consumedOAuthStates.delete(state);
   }
-  return true;
+  const exp = oauthStates.get(state);
+  if (exp !== undefined) {
+    if (exp <= now) {
+      oauthStates.delete(state);
+      return false;
+    }
+    return true;
+  }
+  return verifyStatelessOAuthState(state, now);
 }
 
 export function generatePairingCode(): string {
@@ -228,6 +326,7 @@ async function fetchBlizzardSc2Profiles(
 const GuestLoginSchema = z.object({
   characterName: z.string().trim().min(2).max(32),
   preferredLocale: z.enum(["vi", "en"]).optional().default("en"),
+  inviteCode: z.string().trim().max(64).optional(),
 });
 
 /**
@@ -241,7 +340,13 @@ authRouter.post("/guest", async (req, res) => {
     return;
   }
 
-  const { characterName, preferredLocale } = parsed.data;
+  const { characterName, preferredLocale, inviteCode } = parsed.data;
+  const validatedInvite = validateInviteCode(inviteCode);
+  const inviteRedeemStatus = inviteCode?.trim()
+    ? validatedInvite
+      ? "applied"
+      : "invalid"
+    : "none";
 
   if (!isDbConnected()) {
     const payload = {
@@ -252,7 +357,17 @@ authRouter.post("/guest", async (req, res) => {
     };
     res.json({
       token: signAuthToken(payload),
-      user: { ...payload, preferredLocale, persistenceMode: "ephemeral" },
+      user: {
+        ...payload,
+        preferredLocale,
+        betaApproved: Boolean(validatedInvite),
+        betaInviteCodeUsed: validatedInvite ?? null,
+        aiQuotaUsage: { utcDate: "", count: 0 },
+        persistenceMode: "ephemeral",
+      },
+      inviteRedeemStatus,
+      betaAccessMode: env.BETA_ACCESS_MODE,
+      betaDailyAiLimit: env.BETA_DAILY_AI_LIMIT,
     });
     return;
   }
@@ -268,7 +383,17 @@ authRouter.post("/guest", async (req, res) => {
       sc2CharacterName: characterName,
       authProvider: "guest",
       preferredLocale,
+      ...(validatedInvite
+        ? { betaApproved: true, betaInviteCodeUsed: validatedInvite }
+        : {}),
     });
+  } else if (validatedInvite && !user.betaApproved) {
+    await UserModel.updateOne(
+      { _id: user._id },
+      { $set: { betaApproved: true, betaInviteCodeUsed: validatedInvite } },
+    );
+    user.betaApproved = true;
+    user.betaInviteCodeUsed = validatedInvite;
   }
 
   const payload = {
@@ -284,15 +409,29 @@ authRouter.post("/guest", async (req, res) => {
       ...payload,
       battleTag: user.battleTag ?? null,
       preferredLocale: user.preferredLocale,
+      betaApproved: Boolean(user.betaApproved),
+      betaInviteCodeUsed: user.betaInviteCodeUsed ?? null,
+      aiQuotaUsage: {
+        utcDate: user.aiQuotaUsage?.utcDate ?? "",
+        count: user.aiQuotaUsage?.count ?? 0,
+      },
       sc2Profiles: serializeSc2Profiles(user.sc2Profiles ?? []),
       activeDrill: serializeActiveDrill(user.activeDrill),
     },
+    inviteRedeemStatus,
+    betaAccessMode: env.BETA_ACCESS_MODE,
+    betaDailyAiLimit: env.BETA_DAILY_AI_LIMIT,
   });
 });
 
 authRouter.get("/me", requireAuth, async (req, res) => {
   if (!isDbConnected() || !req.user) {
-    res.json({ user: req.user ?? null, bnetOAuthEnabled: hasBnetOAuthConfig });
+    res.json({
+      user: req.user ?? null,
+      bnetOAuthEnabled: hasBnetOAuthConfig,
+      betaAccessMode: env.BETA_ACCESS_MODE,
+      betaDailyAiLimit: env.BETA_DAILY_AI_LIMIT,
+    });
     return;
   }
   if (!mongoose.isValidObjectId(req.user.userId)) {
@@ -315,10 +454,50 @@ authRouter.get("/me", requireAuth, async (req, res) => {
       battleTag: user.battleTag ?? null,
       authProvider: user.authProvider,
       preferredLocale: user.preferredLocale,
+      betaApproved: Boolean(user.betaApproved),
+      betaInviteCodeUsed: user.betaInviteCodeUsed ?? null,
+      aiQuotaUsage: {
+        utcDate: user.aiQuotaUsage?.utcDate ?? "",
+        count: user.aiQuotaUsage?.count ?? 0,
+      },
       sc2Profiles: serializeSc2Profiles(user.sc2Profiles ?? []),
       activeDrill: serializeActiveDrill(user.activeDrill),
     },
     bnetOAuthEnabled: hasBnetOAuthConfig,
+    betaAccessMode: env.BETA_ACCESS_MODE,
+    betaDailyAiLimit: env.BETA_DAILY_AI_LIMIT,
+  });
+});
+
+/** Redeem a Closed Beta invite code for the currently signed-in account (atomic `$set`). */
+authRouter.post("/redeem-invite", requireAuth, async (req, res) => {
+  const parsed = RedeemInviteInputSchema.safeParse(req.body);
+  if (!parsed.success) {
+    res.status(400).json({
+      error: "INVALID_INVITE_CODE",
+      message: "Please enter a valid invite code. / Vui lòng nhập mã mời hợp lệ.",
+      details: parsed.error.flatten(),
+    });
+    return;
+  }
+
+  const outcome = await redeemInviteCodeForUser(req.user!.userId, parsed.data.inviteCode);
+  if (!outcome.ok) {
+    const status = outcome.error === "USER_NOT_FOUND" ? 404 : 400;
+    res.status(status).json({
+      error: outcome.error,
+      message:
+        outcome.error === "USER_NOT_FOUND"
+          ? "User account not found."
+          : "Invite code is invalid or expired. / Mã mời không hợp lệ hoặc đã hết hạn.",
+    });
+    return;
+  }
+
+  res.status(200).json({
+    betaApproved: true,
+    betaInviteCodeUsed: outcome.code,
+    persisted: outcome.persisted,
   });
 });
 
@@ -346,7 +525,7 @@ authRouter.patch("/preferences", requireAuth, async (req, res) => {
 });
 
 /** Battle.net OAuth2 redirect (active when BNET_CLIENT_ID & BNET_CLIENT_SECRET are set). */
-authRouter.get("/bnet", (_req, res) => {
+authRouter.get("/bnet", (req, res) => {
   if (!hasBnetOAuthConfig) {
     res.status(501).json({
       error: "BNET_OAUTH_NOT_CONFIGURED",
@@ -354,17 +533,8 @@ authRouter.get("/bnet", (_req, res) => {
     });
     return;
   }
-  const state = nanoid(24);
-  oauthStates.set(state, Date.now() + 5 * 60 * 1000);
-  // Clean stale states + hard cap so the Map cannot grow unbounded (SRV-R08)
-  for (const [k, exp] of oauthStates.entries()) {
-    if (exp < Date.now()) oauthStates.delete(k);
-  }
-  while (oauthStates.size > 500) {
-    const oldest = oauthStates.keys().next().value;
-    if (oldest === undefined) break;
-    oauthStates.delete(oldest);
-  }
+  const inviteQuery = typeof req.query.invite === "string" ? req.query.invite.trim() : "";
+  const state = createOAuthState(Date.now(), inviteQuery || undefined);
 
   const authorizeUrl = new URL("https://oauth.battle.net/authorize");
   authorizeUrl.searchParams.set("client_id", env.BNET_CLIENT_ID);
@@ -394,7 +564,11 @@ authRouter.get("/bnet/callback", async (req, res) => {
     });
     return;
   }
+  const validatedInvite = validateInviteCode(extractOAuthStateInvite(state));
   oauthStates.delete(state);
+  const consumedNow = Date.now();
+  consumedOAuthStates.set(state, consumedNow + OAUTH_STATE_TTL_MS);
+  pruneBoundedMap(consumedOAuthStates, consumedNow);
 
   try {
     const basicAuth = Buffer.from(`${env.BNET_CLIENT_ID}:${env.BNET_CLIENT_SECRET}`).toString("base64");
@@ -441,6 +615,9 @@ authRouter.get("/bnet/callback", async (req, res) => {
           sc2CharacterName: primaryCharName,
           authProvider: "battlenet",
           ...(syncedProfiles.length > 0 ? { sc2Profiles: syncedProfiles } : {}),
+          ...(validatedInvite
+            ? { betaApproved: true, betaInviteCodeUsed: validatedInvite }
+            : {}),
         },
       },
       { upsert: true, new: true },
@@ -462,7 +639,7 @@ authRouter.get("/bnet/callback", async (req, res) => {
       sc2CharacterName: user.sc2CharacterName,
       authProvider: "battlenet",
     });
-    res.redirect(`${env.CLIENT_ORIGIN}/profile?token=${encodeURIComponent(jwtToken)}`);
+    res.redirect(`${primaryClientOrigin}/profile#token=${encodeURIComponent(jwtToken)}`);
   } catch (err) {
     res.status(502).json({
       error: "BNET_AUTH_FAILED",
@@ -476,7 +653,7 @@ authRouter.get("/bnet/callback", async (req, res) => {
 // =============================================================================
 
 /** Step 1 (Web): Generate a 6-character pairing code expiring in 5 minutes. */
-authRouter.post("/agent/pair-init", requireAuth, async (req, res) => {
+authRouter.post("/agent/pair-init", requireAuth, requireBetaAccess, async (req, res) => {
   if (!isDbConnected()) {
     res.status(503).json({
       error: "DB_UNAVAILABLE",
@@ -549,6 +726,20 @@ authRouter.post("/agent/pair-confirm", async (req, res) => {
   const user = await UserModel.findById(pairing.userId);
   if (!user) {
     res.status(404).json({ error: "USER_NOT_FOUND" });
+    return;
+  }
+  if (
+    !canAccessBetaFeature({
+      mode: env.BETA_ACCESS_MODE,
+      betaApproved: Boolean(user.betaApproved),
+      role: user.role,
+    })
+  ) {
+    res.status(403).json({
+      error: "BETA_INVITE_REQUIRED",
+      message:
+        "TZP.GG is currently in Closed Beta. Please redeem an invite code before pairing Desktop Agent. / TZP.GG đang ở giai đoạn Closed Beta. Vui lòng nhập mã mời trước khi ghép nối Desktop Agent.",
+    });
     return;
   }
 

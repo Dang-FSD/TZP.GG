@@ -31,6 +31,7 @@ import type {
 } from "@tzp/shared-types";
 import { useAuth } from "../app/AuthContext";
 import { ProfileTrendChart } from "../components/charts/ProfileTrendChart";
+import { BetaSnapshotCard } from "../components/profile/BetaSnapshotCard";
 import { Sc2RankBadge, getRankTheme } from "../components/rank/Sc2RankBadge";
 import { localizeArchetype, localizeResult, useI18n } from "../i18n";
 import { api } from "../lib/api";
@@ -975,6 +976,9 @@ export function ProfilePage() {
           )}
         </section>
       )}
+
+      {/* DEPLOY-6: Closed Beta Before → After shareable snapshot */}
+      <BetaSnapshotCard race={race} refreshKey={stats?.updatedAt} />
 
       {/* Race-Specific Macro Focus Strip (Terran SCV/MULE, Zerg Drone/Overlord, Protoss Probe/Chrono) */}
       {race !== "ALL" && (stats?.kpis.raceSpecificMetrics?.length ?? 0) > 0 && (

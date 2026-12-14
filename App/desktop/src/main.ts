@@ -32,15 +32,20 @@ if (!gotSingleInstanceLock) {
   app.quit();
 }
 app.setAppUserModelId("gg.tzp.desktop");
+import {
+  fetchDesktopUpdateAvailable,
+  resolveRuntimeUrls,
+  sanitizeConfiguredApiUrl,
+  type DesktopUpdateAvailable,
+} from "./config";
 import { getSc2InstallInfo, openReplayInSc2, revealReplayInFolder } from "./sc2Launcher";
 import { Sc2ClientPoller, type Sc2LiveState, type Sc2PollerEvent } from "./sc2Poller";
 
-// Use explicit 127.0.0.1 for local API to eliminate Windows IPv6/DNS resolution lag
-const DEFAULT_WEB_URL = process.env.TZP_WEB_URL || "http://localhost:5173";
-const DEFAULT_API_URL = (process.env.TZP_API_URL || "http://127.0.0.1:4000").replace(
-  "://localhost:",
-  "://127.0.0.1:",
-);
+// Packaged .exe defaults to Production URLs (config.ts); dev mode defaults to localhost/127.0.0.1.
+// Runtime env vars TZP_WEB_URL / TZP_API_URL always override for local debugging.
+const RUNTIME_URLS = resolveRuntimeUrls(app.isPackaged, process.env);
+const DEFAULT_WEB_URL = RUNTIME_URLS.webUrl;
+const DEFAULT_API_URL = RUNTIME_URLS.apiUrl;
 
 interface DesktopConfig {
   customReplayFolders: string[];
@@ -96,6 +101,8 @@ let sessionPostGameCount = 0;
 let sessionUploadedCount = 0;
 let lastUploadError: DesktopUploadErrorInfo | null = null;
 let authErrorNotified = false;
+let updateAvailable: DesktopUpdateAvailable | null = null;
+let updateCheckTimer: NodeJS.Timeout | null = null;
 
 const watcher = new ReplayFolderWatcher();
 
@@ -233,7 +240,13 @@ function loadConfig(): void {
     includeUnsavedReplays: Boolean(parsed.includeUnsavedReplays),
     autoUploadPaused: Boolean(parsed.autoUploadPaused),
     autoOpenReport: parsed.autoOpenReport ?? true,
-    serverUrl: parsed.serverUrl || DEFAULT_API_URL,
+    serverUrl: sanitizeConfiguredApiUrl({
+      candidateUrl: parsed.serverUrl,
+      defaultApiUrl: DEFAULT_API_URL,
+      defaultWebUrl: DEFAULT_WEB_URL,
+      isPackaged: app.isPackaged,
+      hasExplicitApiEnv: RUNTIME_URLS.hasExplicitApiEnv,
+    }),
     authToken: parsed.authToken ?? null,
     locale: parsed.locale === "vi" ? "vi" : "en",
     playerNames: Array.isArray(parsed.playerNames) ? parsed.playerNames : [],
@@ -366,6 +379,7 @@ function getStatusSnapshot() {
     })),
     sessionPostGameCount,
     sessionUploadedCount,
+    updateAvailable,
   };
 }
 
@@ -1013,9 +1027,14 @@ const poller = new Sc2ClientPoller({
 
 /** Normalize any client-supplied server URL to the backend API base (DSK-C03). */
 function normalizeApiUrl(serverUrl: string): string {
-  if (!serverUrl) return DEFAULT_API_URL;
-  if (serverUrl.includes(":5173")) return DEFAULT_API_URL;
-  return normalizeServerUrl(serverUrl);
+  const sanitized = sanitizeConfiguredApiUrl({
+    candidateUrl: serverUrl,
+    defaultApiUrl: config.serverUrl || DEFAULT_API_URL,
+    defaultWebUrl: DEFAULT_WEB_URL,
+    isPackaged: app.isPackaged,
+    hasExplicitApiEnv: RUNTIME_URLS.hasExplicitApiEnv,
+  });
+  return normalizeServerUrl(sanitized);
 }
 
 // Register IPC Bridge handlers
@@ -1235,16 +1254,41 @@ app.on("second-instance", () => {
   presentMainWindowInactive();
 });
 
+function scheduleStartupUpdateCheck(): void {
+  if (updateCheckTimer) clearTimeout(updateCheckTimer);
+  updateCheckTimer = setTimeout(() => {
+    updateCheckTimer = null;
+    void fetchDesktopUpdateAvailable({
+      currentVersion: app.getVersion(),
+      githubRepo: RUNTIME_URLS.githubRepo,
+      timeoutMs: 4000,
+    }).then((found) => {
+      if (!found || isQuitting) return;
+      updateAvailable = found;
+      // Stay completely out of LOADING popup hot-path and IN_GAME_PASSIVE silence.
+      if (currentSc2State !== "LOADING" && currentSc2State !== "IN_GAME_PASSIVE") {
+        broadcastStatus();
+      }
+    });
+  }, 4000);
+  updateCheckTimer.unref?.();
+}
+
 app.whenReady().then(() => {
   loadConfig();
   pendingPopupToken = config.authToken ?? null;
   createWindow();
   refreshWatchedFolders();
   poller.start();
+  scheduleStartupUpdateCheck();
 });
 
 app.on("before-quit", () => {
   isQuitting = true;
+  if (updateCheckTimer) {
+    clearTimeout(updateCheckTimer);
+    updateCheckTimer = null;
+  }
   poller.stop();
   watcher.stop();
   uploadQueue.stop();

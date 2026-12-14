@@ -1,7 +1,20 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { parseBetaInviteCodes } from "../src/config/env.js";
+import {
+  BETA_DAILY_QUOTA_REASON,
+  canAccessBetaFeature,
+  evaluateDailyAiQuota,
+  validateInviteCode,
+} from "../src/middleware/betaGuard.js";
+import {
+  createIpRateLimiter,
+  SlidingWindowRateLimiter,
+} from "../src/middleware/rateLimit.js";
 import { generateScopedAgentToken, hashAgentToken } from "../src/modules/auth/authMiddleware.js";
 import {
+  createOAuthState,
+  extractOAuthStateInvite,
   generatePairingCode,
   isValidOAuthState,
   serializeActiveDrill,
@@ -22,7 +35,13 @@ import {
   canViewSharedMatch,
   evaluateUploadDeduplication,
 } from "../src/modules/replays/accessPolicy.js";
-import { findOrCreate, isAnalysisStale, serializeLocalizedNotes } from "../src/modules/replays/replayRoutes.js";
+import {
+  findOrCreate,
+  isAnalysisStale,
+  isQuotaSkippedAnalysis,
+  serializeDetail,
+  serializeLocalizedNotes,
+} from "../src/modules/replays/replayRoutes.js";
 import {
   extractIneligibleReplayError,
   formatFetchError,
@@ -532,4 +551,163 @@ test("20. Ineligible 422 replays (TOO_SHORT 1s & NOT_1V1) parse cleanly into bil
   assert.equal(marker?.code, "NOT_1V1");
   assert.match(formatIneligibleReplayMessage(marker!, "vi"), /1v1/);
   assert.equal(extractIneligibleReplayError("Parser service failed (500): internal boom"), null);
+});
+
+test("21. Closed Beta invite code validation, access policy & stateless OAuth state invite roundtrip", () => {
+  const codes = parseBetaInviteCodes(" tzp-vn-beta01 , TZP-VN-BETA02, tzp-vn-beta01 , ");
+  assert.deepEqual(codes, ["TZP-VN-BETA01", "TZP-VN-BETA02"]);
+
+  assert.equal(validateInviteCode("  tzp-vn-beta01  ", codes), "TZP-VN-BETA01");
+  assert.equal(validateInviteCode("TZP-VN-BETA02", codes), "TZP-VN-BETA02");
+  assert.equal(validateInviteCode("INVALID-CODE", codes), null);
+  assert.equal(validateInviteCode("", codes), null);
+  assert.equal(validateInviteCode("TZP-VN-BETA01", []), null);
+
+  assert.equal(canAccessBetaFeature({ mode: "open", betaApproved: false }), true);
+  assert.equal(canAccessBetaFeature({ mode: "invite_only", betaApproved: false }), false);
+  assert.equal(canAccessBetaFeature({ mode: "invite_only", betaApproved: true }), true);
+  assert.equal(
+    canAccessBetaFeature({ mode: "invite_only", betaApproved: false, role: "admin" }),
+    true,
+  );
+
+  const now = Date.now();
+  const stateWithInvite = createOAuthState(now, "tzp-vn-beta01");
+  assert.equal(isValidOAuthState(stateWithInvite), true);
+  assert.equal(extractOAuthStateInvite(stateWithInvite, now), "TZP-VN-BETA01");
+
+  const tampered = `${stateWithInvite.slice(0, -2)}xx`;
+  assert.equal(isValidOAuthState(tampered), false);
+  assert.equal(extractOAuthStateInvite(tampered, now), null);
+
+  const plainState = createOAuthState(now);
+  assert.equal(isValidOAuthState(plainState), true);
+  assert.equal(extractOAuthStateInvite(plainState, now), null);
+});
+
+test("22. Daily UTC AI Coach quota guard & quota-skipped PARSED_READY serialization", () => {
+  const first = evaluateDailyAiQuota(null, "2026-12-14", 12);
+  assert.equal(first.allowed, true);
+  assert.equal(first.nextCount, 1);
+  assert.equal(first.remaining, 11);
+
+  const lastAllowed = evaluateDailyAiQuota({ utcDate: "2026-12-14", count: 11 }, "2026-12-14", 12);
+  assert.equal(lastAllowed.allowed, true);
+  assert.equal(lastAllowed.nextCount, 12);
+  assert.equal(lastAllowed.remaining, 0);
+
+  const capped = evaluateDailyAiQuota({ utcDate: "2026-12-14", count: 12 }, "2026-12-14", 12);
+  assert.equal(capped.allowed, false);
+  assert.equal(capped.reason, BETA_DAILY_QUOTA_REASON);
+  assert.equal(capped.remaining, 0);
+
+  // Automatic reset on next UTC day
+  const rolledOver = evaluateDailyAiQuota({ utcDate: "2026-12-14", count: 12 }, "2026-12-15", 12);
+  assert.equal(rolledOver.allowed, true);
+  assert.equal(rolledOver.used, 0);
+  assert.equal(rolledOver.nextCount, 1);
+  assert.equal(rolledOver.remaining, 11);
+
+  assert.equal(isQuotaSkippedAnalysis({ errorMessage: BETA_DAILY_QUOTA_REASON }), true);
+  assert.equal(isQuotaSkippedAnalysis({ validationWarnings: [BETA_DAILY_QUOTA_REASON] }), true);
+  assert.equal(isQuotaSkippedAnalysis({ errorMessage: "Timeout" }), false);
+
+  const demo = getDemoMatchDetail("en");
+  const quotaDetail = serializeDetail(
+    {
+      ...demo.userMatch,
+      _id: demo.userMatch.id,
+      createdAt: new Date(demo.userMatch.createdAt),
+    } as never,
+    {
+      ...demo.match,
+      _id: demo.match.id,
+      metadata: {
+        ...demo.match.metadata,
+        playedAt: new Date(demo.match.metadata.playedAt),
+      },
+      createdAt: new Date(demo.match.createdAt),
+    } as never,
+    {
+      ...demo.analysis,
+      _id: demo.analysis!.id,
+      status: "PARSED_READY",
+      aiReport: undefined,
+      promptVersion: "v2.2-locale-locked",
+      errorMessage: BETA_DAILY_QUOTA_REASON,
+      validationWarnings: [BETA_DAILY_QUOTA_REASON],
+    } as never,
+    [],
+  );
+  assert.equal(quotaDetail.processing, false);
+  assert.equal(quotaDetail.coachSkippedReason, BETA_DAILY_QUOTA_REASON);
+  assert.equal(quotaDetail.analysis?.coachSkippedReason, BETA_DAILY_QUOTA_REASON);
+  assert.equal(quotaDetail.analysis?.errorMessage, null);
+  assert.equal(quotaDetail.analysis?.status, "PARSED_READY");
+});
+
+test("23. Zero-dependency sliding-window IP rate-limiter enforces caps and resets after window", () => {
+  const windowMs = 5 * 60 * 1000;
+  const limiter = new SlidingWindowRateLimiter({ windowMs, maxRequests: 3 });
+
+  assert.equal(limiter.check("auth:203.0.113.10", 1_000).allowed, true);
+  assert.equal(limiter.check("auth:203.0.113.10", 2_000).allowed, true);
+  const third = limiter.check("auth:203.0.113.10", 3_000);
+  assert.equal(third.allowed, true);
+  assert.equal(third.remaining, 0);
+
+  const blocked = limiter.check("auth:203.0.113.10", 4_000);
+  assert.equal(blocked.allowed, false);
+  assert.equal(blocked.remaining, 0);
+  assert.ok(blocked.retryAfterSec >= 297);
+
+  // Independent IP is unaffected
+  const otherIp = limiter.check("auth:203.0.113.11", 4_000);
+  assert.equal(otherIp.allowed, true);
+  assert.equal(otherIp.remaining, 2);
+
+  // Slides open once oldest timestamp expires
+  const recovered = limiter.check("auth:203.0.113.10", 1_000 + windowMs + 1);
+  assert.equal(recovered.allowed, true);
+
+  // Express middleware returns HTTP 429 + Retry-After when limit exceeded
+  const { middleware } = createIpRateLimiter({
+    windowMs: 60_000,
+    maxRequests: 2,
+    keyPrefix: "unit",
+    bypassInTest: false,
+  });
+  let nextCount = 0;
+  let lastStatus = 200;
+  let lastBody: Record<string, unknown> | null = null;
+  const headers: Record<string, string> = {};
+  const mockReq = { ip: "198.51.100.7" } as never;
+  const mockRes = {
+    setHeader(k: string, v: string) {
+      headers[k] = v;
+    },
+    status(code: number) {
+      lastStatus = code;
+      return this;
+    },
+    json(body: Record<string, unknown>) {
+      lastBody = body;
+      return this;
+    },
+  } as never;
+
+  middleware(mockReq, mockRes, () => {
+    nextCount += 1;
+  });
+  middleware(mockReq, mockRes, () => {
+    nextCount += 1;
+  });
+  middleware(mockReq, mockRes, () => {
+    nextCount += 1;
+  });
+
+  assert.equal(nextCount, 2);
+  assert.equal(lastStatus, 429);
+  assert.equal((lastBody as Record<string, unknown> | null)?.error, "RATE_LIMIT_EXCEEDED");
+  assert.ok(Number(headers["Retry-After"]) >= 1);
 });

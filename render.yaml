@@ -1,0 +1,69 @@
+# TZP.GG Render Blueprint — 2 Free Web Services in Singapore (0 VND Closed Beta)
+services:
+  - type: web
+    name: tzp-server
+    runtime: node
+    plan: free
+    region: singapore
+    rootDir: Web
+    buildCommand: npm ci && npm run build:shared && npm run build --workspace @tzp/server
+    startCommand: npm run start --workspace @tzp/server
+    healthCheckPath: /api/v1/health
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: CLIENT_ORIGIN
+        value: https://tzp-gg.vercel.app
+      - key: PUBLIC_API_URL
+        value: https://tzp-server.onrender.com
+      - key: MONGODB_URI
+        sync: false
+      - key: JWT_SECRET
+        generateValue: true
+      - key: PARSER_SERVICE_URL
+        value: https://tzp-parser.onrender.com
+      - key: INTERNAL_API_SECRET
+        sync: false
+      - key: R2_ENDPOINT
+        sync: false
+      - key: R2_ACCESS_KEY_ID
+        sync: false
+      - key: R2_SECRET_ACCESS_KEY
+        sync: false
+      - key: R2_BUCKET
+        value: tzp-replays-beta
+      - key: BNET_REGION
+        value: us
+      - key: BNET_CLIENT_ID
+        sync: false
+      - key: BNET_CLIENT_SECRET
+        sync: false
+      - key: BNET_CALLBACK_URL
+        value: https://tzp-server.onrender.com/api/v1/auth/bnet/callback
+      - key: SC2_PULSE_BASE_URL
+        value: https://sc2pulse.nephest.com/sc2/api
+      - key: BETA_ACCESS_MODE
+        value: invite_only
+      - key: BETA_INVITE_CODES
+        sync: false
+      - key: BETA_DAILY_AI_LIMIT
+        value: "12"
+
+  - type: web
+    name: tzp-parser
+    runtime: docker
+    plan: free
+    region: singapore
+    rootDir: Web/parser-service
+    healthCheckPath: /health
+    envVars:
+      - key: INTERNAL_API_SECRET
+        sync: false
+      - key: GEMINI_API_KEY
+        sync: false
+      - key: GEMINI_MODEL
+        value: gemini-2.5-flash
+      - key: GEMINI_FALLBACK_MODELS
+        value: gemini-2.5-flash-lite,gemini-2.0-flash
+      - key: GEMINI_TOTAL_BUDGET_MS
+        value: "40000"

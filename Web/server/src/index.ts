@@ -3,7 +3,7 @@ import zlib from "node:zlib";
 import cors from "cors";
 import express from "express";
 import { connectDatabase, isDbConnected } from "./config/db.js";
-import { env, hasBnetOAuthConfig } from "./config/env.js";
+import { env, hasBnetOAuthConfig, isAllowedOrigin } from "./config/env.js";
 import { agentRouter } from "./modules/agent/agentRoutes.js";
 import { authRouter } from "./modules/auth/authRoutes.js";
 import { coachingRouter } from "./modules/coaching/coachingRoutes.js";
@@ -16,18 +16,13 @@ import { initSocketGateway } from "./realtime/socket.js";
 import { sanitizeFilename, storageAdapter } from "./storage/storageAdapter.js";
 
 const app = express();
+app.set("trust proxy", 1);
 const httpServer = http.createServer(app);
-
-const LOCAL_DEV_ORIGIN_RE = /^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/i;
 
 app.use(
   cors({
     origin: (origin, callback) => {
-      if (
-        !origin ||
-        origin === env.CLIENT_ORIGIN ||
-        (env.NODE_ENV !== "production" && LOCAL_DEV_ORIGIN_RE.test(origin))
-      ) {
+      if (isAllowedOrigin(origin)) {
         callback(null, true);
         return;
       }

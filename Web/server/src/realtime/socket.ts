@@ -13,22 +13,16 @@ import type {
   ProfileStatsDTO,
   ServerToClientEvents,
 } from "@tzp/shared-types";
-import { env } from "../config/env.js";
+import { env, isAllowedOrigin } from "../config/env.js";
 import { UserMatchModel } from "../models/UserMatch.js";
 
 let ioInstance: SocketIOServer<ClientToServerEvents, ServerToClientEvents> | null = null;
-
-const LOCAL_DEV_ORIGIN_RE = /^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/i;
 
 export function initSocketGateway(httpServer: HttpServer) {
   ioInstance = new SocketIOServer<ClientToServerEvents, ServerToClientEvents>(httpServer, {
     cors: {
       origin: (origin, callback) => {
-        if (
-          !origin ||
-          origin === env.CLIENT_ORIGIN ||
-          (env.NODE_ENV !== "production" && LOCAL_DEV_ORIGIN_RE.test(origin))
-        ) {
+        if (isAllowedOrigin(origin)) {
           callback(null, true);
           return;
         }

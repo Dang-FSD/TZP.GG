@@ -1,8 +1,17 @@
 import { contextBridge, ipcRenderer } from "electron";
+import type { DesktopUpdateAvailable } from "./config";
+
+export interface PreloadDesktopStatusSnapshot {
+  isDesktop: true;
+  version: string;
+  sc2State: "IDLE" | "LOADING" | "IN_GAME_PASSIVE" | "POST_GAME";
+  updateAvailable?: DesktopUpdateAvailable | null;
+  [key: string]: unknown;
+}
 
 contextBridge.exposeInMainWorld("tzpDesktop", {
   isDesktop: true as const,
-  getStatus: () => ipcRenderer.invoke("tzp:get-status"),
+  getStatus: (): Promise<PreloadDesktopStatusSnapshot> => ipcRenderer.invoke("tzp:get-status"),
   setAuthToken: (token: string | null, serverUrl: string) =>
     ipcRenderer.invoke("tzp:set-auth-token", { token, serverUrl }),
   setPlayerContext: (params: {
@@ -37,8 +46,8 @@ contextBridge.exposeInMainWorld("tzpDesktop", {
   previewLoadingPopup: (payload: unknown | null) =>
     ipcRenderer.invoke("tzp:preview-loading-popup", payload),
   notifyPostGameReportReady: () => ipcRenderer.invoke("tzp:post-game-report-ready"),
-  onStatusChanged: (cb: (status: unknown) => void) => {
-    const listener = (_ev: unknown, payload: unknown) => cb(payload);
+  onStatusChanged: (cb: (status: PreloadDesktopStatusSnapshot) => void) => {
+    const listener = (_ev: unknown, payload: PreloadDesktopStatusSnapshot) => cb(payload);
     ipcRenderer.on("tzp:status-changed", listener);
     return () => {
       ipcRenderer.removeListener("tzp:status-changed", listener);

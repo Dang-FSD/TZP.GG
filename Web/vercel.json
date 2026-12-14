@@ -1,0 +1,19 @@
+{
+  "rewrites": [
+    {
+      "source": "/r/:shareId",
+      "has": [
+        {
+          "type": "header",
+          "key": "user-agent",
+          "value": ".*(Discordbot|facebookexternalhit|Twitterbot|TelegramBot|Slackbot|WhatsApp).*"
+        }
+      ],
+      "destination": "https://tzp-server.onrender.com/api/v1/share/:shareId/og"
+    },
+    {
+      "source": "/(.*)",
+      "destination": "/index.html"
+    }
+  ]
+}
