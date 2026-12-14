@@ -5,7 +5,7 @@
  * or override at runtime via `TZP_WEB_URL`, `TZP_API_URL`, and `TZP_GITHUB_REPO`.
  */
 
-export const TZP_PROD_WEB_URL = "https://tzp-gg.vercel.app";
+export const TZP_PROD_WEB_URL = "https://tzp-sc2.vercel.app";
 export const TZP_PROD_API_URL = "https://tzp-server.onrender.com";
 export const TZP_GITHUB_REPO = "Dang-FSD/TZP.GG";
 
